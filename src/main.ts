@@ -36,4 +36,11 @@ const config: Phaser.Types.Core.GameConfig = {
   ],
 };
 
-new Phaser.Game(config);
+declare global {
+  interface Window {
+    game?: Phaser.Game;
+  }
+}
+
+// Exposed so a host page (the Games Arcade) and tests can see which scene is running.
+window.game = new Phaser.Game(config);
