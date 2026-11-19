@@ -21,7 +21,13 @@ export class AudioManager {
 
   constructor(scene: Phaser.Scene) {
     this.scene = scene;
-    this.muted = localStorage.getItem(MUTE_STORAGE_KEY) === "1";
+    // A browser that blocks saved data throws on any localStorage use (private settings, some
+    // embedded frames). Without the try, that error stopped the game at start-up (19 Nov 2026).
+    try {
+      this.muted = localStorage.getItem(MUTE_STORAGE_KEY) === "1";
+    } catch {
+      this.muted = false;
+    }
   }
 
   private hasSound(key: string): boolean {
@@ -71,7 +77,11 @@ export class AudioManager {
 
   toggleMute(): boolean {
     this.muted = !this.muted;
-    localStorage.setItem(MUTE_STORAGE_KEY, this.muted ? "1" : "0");
+    try {
+      localStorage.setItem(MUTE_STORAGE_KEY, this.muted ? "1" : "0");
+    } catch {
+      // not saved: the mute choice lasts for this visit only
+    }
     if (this.music) {
       if (this.muted) this.music.pause();
       else this.music.resume();
