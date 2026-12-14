@@ -39,7 +39,11 @@ export class AudioManager {
     return soundManager.context ?? null;
   }
 
-  playSfx(key: string, volume: number = AudioManager.MAX_SFX_VOLUME): void {
+  playSfx(
+    key: string,
+    volume: number = AudioManager.MAX_SFX_VOLUME,
+    pitchMultiplier: number = 1,
+  ): void {
     if (this.muted) return;
     const cappedVolume = Math.min(volume, AudioManager.MAX_SFX_VOLUME);
 
@@ -51,7 +55,7 @@ export class AudioManager {
     const ctx = this.getAudioContext();
     if (!ctx) return;
     if (ctx.state === "suspended") ctx.resume();
-    playSynthSfx(ctx, ctx.destination, key, cappedVolume);
+    playSynthSfx(ctx, ctx.destination, key, cappedVolume, pitchMultiplier);
   }
 
   playMusic(key: string, loop: boolean = true): void {

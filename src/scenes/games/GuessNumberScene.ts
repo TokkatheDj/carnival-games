@@ -2,35 +2,69 @@ import Phaser from "phaser";
 import { BaseScene } from "../BaseScene";
 import { ScoreBadge } from "../../ui/ScoreBadge";
 import { ModalDialog } from "../../ui/ModalDialog";
-import { Button } from "../../ui/Button";
+import { SettingsPanel } from "../../ui/SettingsPanel";
 import { FONT_BODY, FONT_DISPLAY, PALETTE, PALETTE_CSS } from "../../config/theme";
+import {
+  drawCarnivalAwning,
+  drawMidwaySky,
+  spawnConfettiBurst,
+  spawnScorePopup,
+} from "../../ui/CarnivalVisuals";
 
 const MIN_NUMBER = 1;
 const MAX_NUMBER = 20;
 const MAX_ATTEMPTS = 7;
 
+interface TileRef {
+  container: Phaser.GameObjects.Container;
+  bg: Phaser.GameObjects.Graphics;
+  label: Phaser.GameObjects.Text;
+  arrow?: Phaser.GameObjects.Text;
+  size: number;
+}
+
 /**
- * Fortune-teller guessing booth. There is no harsh "lose" state: running
- * out of guesses just warmly reveals the number and offers another round.
- * Supports Settings (range, attempts, card elimination toggling).
+ * Fortune-teller guessing booth:
+ * - Mystical tent with velvet side curtains and a levitating glowing crystal ball.
+ * - Live narrowed-range hint banner & visual attempt gems.
+ * - Smooth in-place card updates (no full-screen flash when guessing!).
+ * - Never harsh: running out of guesses gently reveals the number for another round.
  */
 export class GuessNumberScene extends BaseScene {
   private secret = 0;
   private minNumber = MIN_NUMBER;
-  private maxNumber = MAX_NUMBER;
-  private maxAttempts = MAX_ATTEMPTS;
+  private maxNumber: 10 | 20 | 50 | 100 = MAX_NUMBER;
+  private maxAttempts: 3 | 5 | 7 | 10 = MAX_ATTEMPTS;
   private attemptsLeft = MAX_ATTEMPTS;
+  private lowBound = MIN_NUMBER;
+  private highBound = MAX_NUMBER;
   private guessed: Map<number, "low" | "high"> = new Map();
   private eliminated: Set<number> = new Set();
   private eliminateMode = false;
   private scoreValue = 0;
+  private settingsOpen = false;
+  private roundDone = false;
+
   private layoutObjects: Phaser.GameObjects.GameObject[] = [];
+  private timers: Phaser.Time.TimerEvent[] = [];
+  private tileMap: Map<number, TileRef> = new Map();
+  private attemptGems: Phaser.GameObjects.Text[] = [];
+  private hintText?: Phaser.GameObjects.Text;
+  private crystalAura?: Phaser.GameObjects.Arc;
+  private crystalBall?: Phaser.GameObjects.Text;
+  private scoreBadge?: ScoreBadge;
 
   constructor() {
     super("GuessNumberScene");
   }
 
   protected onCreate(): void {
+    this.settingsOpen = false;
+    this.roundDone = false;
+    this.createSettingsChrome(() => this.openSettings());
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.clearLayout();
+    });
     this.startRound();
   }
 
@@ -39,14 +73,24 @@ export class GuessNumberScene extends BaseScene {
   }
 
   private startRound(): void {
+    this.roundDone = false;
     this.secret = Phaser.Math.Between(this.minNumber, this.maxNumber);
     this.attemptsLeft = this.maxAttempts;
+    this.lowBound = this.minNumber;
+    this.highBound = this.maxNumber;
     this.guessed.clear();
     this.eliminated.clear();
     this.layoutAll(this.scale.width, this.scale.height);
   }
 
   private clearLayout(): void {
+    this.timers.forEach((t) => t.remove(false));
+    this.timers = [];
+    this.tileMap.clear();
+    this.attemptGems = [];
+    this.hintText = undefined;
+    this.crystalAura = undefined;
+    this.crystalBall = undefined;
     this.layoutObjects.forEach((o) => o.destroy());
     this.layoutObjects = [];
   }
@@ -57,48 +101,100 @@ export class GuessNumberScene extends BaseScene {
   }
 
   private layoutAll(width: number, height: number): void {
+    const previousScore = this.scoreBadge?.getValue() ?? this.scoreValue;
+    this.scoreValue = previousScore;
+
     this.clearLayout();
     this.cameras.main.setBackgroundColor(PALETTE_CSS.skyDeepAlt);
 
-    const bg = this.add.graphics();
-    bg.fillGradientStyle(PALETTE.skyDeep, PALETTE.skyDeep, PALETTE.skyDeepAlt, PALETTE.skyDeepAlt, 1);
-    bg.fillRect(0, 0, width, height);
-    this.track(bg);
+    const header = this.getHeaderMetrics(width, height);
+    drawMidwaySky(this, width, height, height, (o) => this.track(o), this.timers);
+    this.drawFortuneTentCurtains(width, height);
+    drawCarnivalAwning(this, width, header.isNarrow ? 48 : 56, (o) => this.track(o), this.timers, 35);
 
-    const topAreaHeight = Math.max(170, height * 0.24);
+    this.scoreBadge = this.track(new ScoreBadge(this, header.badgeX, header.badgeY, this.scoreValue));
 
-    this.track(
+    if (!header.isNarrow) {
+      this.track(
+        this.add
+          .text(width / 2, header.titleY, "🔮 Guess the Number 🔮", {
+            fontFamily: FONT_DISPLAY,
+            fontSize: `${Phaser.Math.Clamp(width * 0.036, 20, 32)}px`,
+            color: "#ffffff",
+            fontStyle: "700",
+            stroke: "#1a0e2e",
+            strokeThickness: 6,
+          })
+          .setOrigin(0.5)
+          .setPadding(10)
+          .setDepth(50),
+      );
+    }
+
+    const crystalY = header.isNarrow ? 124 : 116;
+    this.crystalAura = this.track(
       this.add
-        .text(width / 2, topAreaHeight * 0.32, "🔮", { fontSize: `${Math.min(72, topAreaHeight * 0.4)}px` })
-        .setOrigin(0.5),
+        .circle(width / 2, crystalY, 34, PALETTE.purple, 0.28)
+        .setStrokeStyle(3, PALETTE.pink, 0.7)
+        .setDepth(12),
     );
-
-    const hintMessage = `I'm thinking of a number, ${this.minNumber}-${this.maxNumber}!\nGuesses left: ${this.attemptsLeft}`;
-    this.track(
-      this.add
-        .text(width / 2, topAreaHeight * 0.78, hintMessage, {
-          fontFamily: FONT_BODY,
-          fontSize: "22px",
-          color: "#ffffff",
-          align: "center",
-        })
-        .setOrigin(0.5),
-    );
-
-    this.track(new ScoreBadge(this, width - 190, topAreaHeight * 0.3, this.scoreValue));
-
-    // Settings Gear Button
-    const settingsButton = new Button(this, 168, 64, {
-      label: "⚙️",
-      width: 84,
-      height: 84,
-      fontSize: 32,
-      color: PALETTE.pink,
-      shadowColor: PALETTE.pinkDark,
-      onClick: () => this.openSettings(),
+    this.tweens.add({
+      targets: this.crystalAura,
+      scale: { from: 0.92, to: 1.15 },
+      alpha: { from: 0.55, to: 0.22 },
+      duration: 1200,
+      yoyo: true,
+      repeat: -1,
+      ease: "Sine.easeInOut",
     });
-    settingsButton.setDepth(1000);
-    this.track(settingsButton);
+
+    this.crystalBall = this.track(
+      this.add
+        .text(width / 2, crystalY, "🔮", { fontSize: `${header.isNarrow ? 48 : 52}px` })
+        .setPadding(12)
+        .setOrigin(0.5)
+        .setDepth(14),
+    );
+    this.tweens.add({
+      targets: this.crystalBall,
+      y: crystalY - 5,
+      duration: 1400,
+      yoyo: true,
+      repeat: -1,
+      ease: "Sine.easeInOut",
+    });
+
+    const hintY = crystalY + (header.isNarrow ? 46 : 48);
+    this.hintText = this.track(
+      this.add
+        .text(width / 2, hintY, this.currentHintMessage(), {
+          fontFamily: FONT_BODY,
+          fontSize: `${Phaser.Math.Clamp(width * 0.03, 16, 22)}px`,
+          color: "#ffffff",
+          stroke: "#1a0e2e",
+          strokeThickness: 4,
+          align: "center",
+          wordWrap: { width: width * 0.88 },
+        })
+        .setOrigin(0.5)
+        .setDepth(15),
+    );
+
+    // Visual attempt gems row
+    const gemsY = hintY + 30;
+    const gemSpacing = Math.min(28, (width * 0.7) / Math.max(1, this.maxAttempts));
+    for (let i = 0; i < this.maxAttempts; i++) {
+      const gx = width / 2 + (i - (this.maxAttempts - 1) / 2) * gemSpacing;
+      const gem = this.track(
+        this.add
+          .text(gx, gemsY, "💎", { fontSize: "18px" })
+          .setPadding(4)
+          .setOrigin(0.5)
+          .setAlpha(i < this.attemptsLeft ? 1 : 0.2)
+          .setDepth(15),
+      );
+      this.attemptGems.push(gem);
+    }
 
     const isPortrait = height >= width;
     const count = this.maxNumber - this.minNumber + 1;
@@ -109,107 +205,191 @@ export class GuessNumberScene extends BaseScene {
       cols = isPortrait ? 4 : 5;
     } else if (count <= 50) {
       cols = isPortrait ? 5 : 10;
-    } else { // 100
+    } else {
       cols = isPortrait ? 8 : 10;
     }
     const rows = Math.ceil(count / cols);
 
-    const gridTop = topAreaHeight + 16;
-    const gridHeight = height - gridTop - 24;
-    const gridWidth = width - 64;
+    const gridTop = gemsY + 24;
+    const gridHeight = Math.max(180, height - gridTop - 20);
+    const gridWidth = width - (header.isNarrow ? 36 : 64);
     const cellW = gridWidth / cols;
     const cellH = gridHeight / rows;
-    const tileSize = Math.min(cellW, cellH) * 0.82;
+    const tileSize = Math.min(cellW, cellH) * 0.84;
+    const leftPad = (width - gridWidth) / 2;
 
     for (let n = this.minNumber; n <= this.maxNumber; n++) {
       const idx = n - this.minNumber;
       const col = idx % cols;
       const row = Math.floor(idx / cols);
-      const cx = 32 + cellW * col + cellW / 2;
+      const cx = leftPad + cellW * col + cellW / 2;
       const cy = gridTop + cellH * row + cellH / 2;
       this.track(this.createNumberTile(cx, cy, tileSize, n));
     }
   }
 
-  private createNumberTile(x: number, y: number, size: number, n: number): Phaser.GameObjects.Container {
-    const container = this.add.container(x, y);
-    const state = this.guessed.get(n);
-    const isGuessed = state !== undefined;
-    const isEliminated = this.eliminated.has(n);
+  private drawFortuneTentCurtains(width: number, height: number): void {
+    const g = this.track(this.add.graphics().setDepth(2));
+    const curtainW = Math.min(90, width * 0.12);
+    g.fillStyle(0x361452, 0.72);
+    g.fillTriangle(0, 0, curtainW * 1.4, 0, 0, height * 0.75);
+    g.fillTriangle(width, 0, width - curtainW * 1.4, 0, width, height * 0.75);
+    g.fillStyle(PALETTE.purpleDark, 0.35);
+    g.fillTriangle(0, 0, curtainW * 0.85, 0, 0, height * 0.6);
+    g.fillTriangle(width, 0, width - curtainW * 0.85, 0, width, height * 0.6);
+  }
 
-    // Render ghost/eliminated cards
-    if (isEliminated && !isGuessed) {
-      const g = this.add.graphics();
-      g.fillStyle(0x382c54, 0.4);
-      g.fillRoundedRect(-size / 2, -size / 2 + 4, size, size, 18);
-      g.fillStyle(0x281c44, 0.3);
-      g.fillRoundedRect(-size / 2, -size / 2, size, size, 18);
-      container.add(g);
-
-      const label = this.add
-        .text(0, 0, String(n), {
-          fontFamily: FONT_DISPLAY,
-          fontSize: `${size * 0.42}px`,
-          color: "rgba(255,255,255,0.08)",
-          fontStyle: "700",
-        })
-        .setOrigin(0.5);
-      container.add(label);
-      container.setAlpha(0.35);
-      return container;
+  private currentHintMessage(lastGuess?: number): string {
+    if (lastGuess === undefined) {
+      return `Pick a secret number (${this.lowBound} – ${this.highBound})!`;
     }
+    if (lastGuess < this.secret) {
+      return `Go Higher! ⬆️  (Try ${this.lowBound} – ${this.highBound})`;
+    }
+    return `Go Lower! ⬇️  (Try ${this.lowBound} – ${this.highBound})`;
+  }
 
-    const fillColor = isGuessed ? 0x4b3b6e : PALETTE.cream;
-    const shadowColor = isGuessed ? 0x382c54 : 0xe0d6b8;
-
-    const g = this.add.graphics();
-    g.fillStyle(shadowColor, 1);
-    g.fillRoundedRect(-size / 2, -size / 2 + 6, size, size, 18);
-    g.fillStyle(fillColor, isGuessed ? 0.55 : 1);
-    g.fillRoundedRect(-size / 2, -size / 2, size, size, 18);
-    container.add(g);
+  private createNumberTile(x: number, y: number, size: number, n: number): Phaser.GameObjects.Container {
+    const container = this.add.container(x, y).setDepth(10);
+    const bg = this.add.graphics();
+    container.add(bg);
 
     const label = this.add
-      .text(0, isGuessed ? -size * 0.12 : 0, String(n), {
+      .text(0, 0, String(n), {
         fontFamily: FONT_DISPLAY,
-        fontSize: `${size * 0.42}px`,
-        color: isGuessed ? "rgba(255,255,255,0.55)" : PALETTE_CSS.textDark,
+        fontSize: `${Math.max(14, size * 0.42)}px`,
+        color: PALETTE_CSS.textDark,
         fontStyle: "700",
       })
       .setOrigin(0.5);
     container.add(label);
 
-    if (isGuessed) {
-      const arrow = state === "low" ? "⬆️" : "⬇️";
-      container.add(
-        this.add.text(0, size * 0.26, arrow, { fontSize: `${size * 0.26}px` }).setOrigin(0.5),
-      );
-    } else {
+    const ref: TileRef = { container, bg, label, size };
+    this.tileMap.set(n, ref);
+    this.paintTile(n, ref);
+
+    if (!this.guessed.has(n) && !this.eliminated.has(n)) {
       container.setSize(size, size);
       container.setInteractive({ useHandCursor: true });
-      container.on("pointerdown", () =>
-        this.tweens.add({ targets: container, scale: 0.9, duration: 70 }),
-      );
-      container.on("pointerout", () =>
-        this.tweens.add({ targets: container, scale: 1, duration: 140 }),
-      );
+      let isDown = false;
+      container.on("pointerdown", () => {
+        if (this.settingsOpen || this.roundDone) return;
+        isDown = true;
+        this.tweens.add({ targets: container, scale: 0.9, duration: 70 });
+      });
+      container.on("pointerout", () => {
+        isDown = false;
+        this.tweens.add({ targets: container, scale: 1, duration: 140 });
+      });
       container.on("pointerup", () => {
+        const wasDown = isDown;
+        isDown = false;
         this.tweens.add({ targets: container, scale: 1, duration: 140, ease: "Back.easeOut" });
-        this.handleGuess(n);
+        if (wasDown && !this.settingsOpen && !this.roundDone) {
+          this.handleGuess(n);
+        }
       });
     }
 
     return container;
   }
 
+  private paintTile(n: number, ref: TileRef): void {
+    const { container, bg, label, size } = ref;
+    const state = this.guessed.get(n);
+    const isGuessed = state !== undefined;
+    const isEliminated = this.eliminated.has(n);
+    const r = Math.min(18, size / 2);
+
+    bg.clear();
+
+    if (isEliminated && !isGuessed) {
+      bg.fillStyle(0x382c54, 0.45);
+      bg.fillRoundedRect(-size / 2, -size / 2 + 4, size, size, r);
+      bg.fillStyle(0x281c44, 0.35);
+      bg.fillRoundedRect(-size / 2, -size / 2, size, size, r);
+      label.setY(0);
+      label.setColor("rgba(255,255,255,0.16)");
+      container.setAlpha(0.38);
+      container.disableInteractive();
+      return;
+    }
+
+    if (isGuessed) {
+      const tint = state === "low" ? 0x26466d : 0x62315c;
+      const shade = state === "low" ? 0x1b324e : 0x452041;
+      bg.fillStyle(shade, 0.85);
+      bg.fillRoundedRect(-size / 2, -size / 2 + 5, size, size, r);
+      bg.fillStyle(tint, 0.85);
+      bg.fillRoundedRect(-size / 2, -size / 2, size, size, r);
+
+      label.setY(-size * 0.14);
+      label.setColor("rgba(255,255,255,0.65)");
+
+      if (!ref.arrow) {
+        ref.arrow = this.add
+          .text(0, size * 0.24, state === "low" ? "⬆️" : "⬇️", { fontSize: `${Math.max(12, size * 0.28)}px` })
+          .setPadding(6)
+          .setOrigin(0.5);
+        container.add(ref.arrow);
+      }
+      container.disableInteractive();
+      return;
+    }
+
+    // Active crisp card
+    bg.fillStyle(0xdcd0b0, 1);
+    bg.fillRoundedRect(-size / 2, -size / 2 + 5, size, size, r);
+    bg.fillStyle(PALETTE.cream, 1);
+    bg.fillRoundedRect(-size / 2, -size / 2, size, size, r);
+    bg.lineStyle(2.5, PALETTE.gold, 0.75);
+    bg.strokeRoundedRect(-size / 2 + 1, -size / 2 + 1, size - 2, size - 2, Math.max(2, r - 1));
+    label.setY(0);
+    label.setColor(PALETTE_CSS.textDark);
+  }
+
+  private pulseCrystal(color: number): void {
+    if (!this.crystalAura?.scene || !this.crystalBall?.scene) return;
+    this.crystalAura.setFillStyle(color, 0.35);
+    this.crystalAura.setStrokeStyle(4, color, 0.9);
+    this.tweens.add({
+      targets: this.crystalBall,
+      scale: 1.2,
+      duration: 140,
+      yoyo: true,
+      ease: "Back.easeOut",
+    });
+  }
+
   private handleGuess(n: number): void {
+    if (this.roundDone || this.guessed.has(n)) return;
+
+    const ref = this.tileMap.get(n);
+
     if (n === this.secret) {
-      this.scoreValue += 1;
+      this.roundDone = true;
+      this.scoreValue += 2;
+      this.scoreBadge?.addScore(2);
       this.audio.playSfx("win-chime");
+      this.pulseCrystal(PALETTE.yellow);
+
+      if (ref) {
+        const { bg, label, size } = ref;
+        const r = Math.min(18, size / 2);
+        bg.clear();
+        bg.fillStyle(PALETTE.greenDark, 1);
+        bg.fillRoundedRect(-size / 2, -size / 2 + 5, size, size, r);
+        bg.fillStyle(PALETTE.green, 1);
+        bg.fillRoundedRect(-size / 2, -size / 2, size, size, r);
+        label.setColor("#ffffff");
+        spawnConfettiBurst(this, ref.container.x, ref.container.y, 18, 95, 50);
+        spawnScorePopup(this, ref.container.x, ref.container.y - 20, "FOUND! +2 ⭐", PALETTE_CSS.yellow, 28, 55);
+      }
+
       new ModalDialog(this, {
         emoji: "🎉",
         title: "You found it!",
-        message: `The number was ${n}! Great guessing!`,
+        message: `The secret number was ${n}! +2 stars for great guessing!`,
         buttons: [
           { label: "Play Again", color: PALETTE.green, shadowColor: PALETTE.greenDark, onClick: () => this.startRound() },
           { label: "Home", color: PALETTE.blue, shadowColor: PALETTE.blueDark, onClick: () => this.goHome() },
@@ -218,29 +398,53 @@ export class GuessNumberScene extends BaseScene {
       return;
     }
 
-    this.guessed.set(n, n < this.secret ? "low" : "high");
+    const dir = n < this.secret ? "low" : "high";
+    this.guessed.set(n, dir);
+    if (dir === "low") {
+      this.lowBound = Math.max(this.lowBound, n + 1);
+      this.pulseCrystal(PALETTE.blue);
+    } else {
+      this.highBound = Math.min(this.highBound, n - 1);
+      this.pulseCrystal(PALETTE.red);
+    }
 
-    // Handle deductive card elimination
+    if (ref) {
+      this.paintTile(n, ref);
+      this.tweens.add({
+        targets: ref.container,
+        scaleX: 1.12,
+        scaleY: 0.9,
+        duration: 120,
+        yoyo: true,
+        ease: "Sine.easeOut",
+      });
+    }
+
+    // Deductive card elimination in Assistant Mode
     if (this.eliminateMode) {
-      if (n < this.secret) {
-        for (let x = this.minNumber; x <= n; x++) {
+      const start = dir === "low" ? this.minNumber : n + 1;
+      const end = dir === "low" ? n - 1 : this.maxNumber;
+      for (let x = start; x <= end; x++) {
+        if (!this.eliminated.has(x) && !this.guessed.has(x)) {
           this.eliminated.add(x);
-        }
-      } else {
-        for (let x = n; x <= this.maxNumber; x++) {
-          this.eliminated.add(x);
+          const eRef = this.tileMap.get(x);
+          if (eRef) this.paintTile(x, eRef);
         }
       }
     }
 
     this.attemptsLeft -= 1;
+    this.attemptGems.forEach((gem, idx) => {
+      if (gem.scene) gem.setAlpha(idx < this.attemptsLeft ? 1 : 0.2);
+    });
 
     if (this.attemptsLeft <= 0) {
+      this.roundDone = true;
       this.audio.playSfx("soft-reveal");
       new ModalDialog(this, {
         emoji: "🌟",
         title: "So close!",
-        message: `It was ${this.secret}! Want to try again?`,
+        message: `It was ${this.secret}! Want to try another round?`,
         buttons: [
           { label: "Try Again", color: PALETTE.green, shadowColor: PALETTE.greenDark, onClick: () => this.startRound() },
           { label: "Home", color: PALETTE.blue, shadowColor: PALETTE.blueDark, onClick: () => this.goHome() },
@@ -250,233 +454,69 @@ export class GuessNumberScene extends BaseScene {
     }
 
     this.audio.playSfx("tap-soft");
-    this.layoutAll(this.scale.width, this.scale.height);
-  }
-
-  private createSettingButton(
-    container: Phaser.GameObjects.Container,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    label: string,
-    isActive: boolean,
-    onClick: () => void
-  ): void {
-    const btnContainer = this.add.container(x, y);
-
-    const g = this.add.graphics();
-    const color = isActive ? PALETTE.green : PALETTE.blue;
-    const shadow = isActive ? PALETTE.greenDark : PALETTE.blueDark;
-
-    g.fillStyle(shadow, 1);
-    g.fillRoundedRect(-w / 2, -h / 2 + 4, w, h, 14);
-    g.fillStyle(color, 1);
-    g.fillRoundedRect(-w / 2, -h / 2, w, h, 14);
-
-    btnContainer.add(g);
-
-    const text = this.add
-      .text(0, -2, label, {
-        fontFamily: FONT_DISPLAY,
-        fontSize: "18px",
-        color: "#ffffff",
-        fontStyle: "600",
-      })
-      .setOrigin(0.5);
-    btnContainer.add(text);
-
-    btnContainer.setSize(w, h);
-    btnContainer.setInteractive({ useHandCursor: true });
-    
-    btnContainer.on("pointerdown", () => {
-      this.tweens.add({ targets: btnContainer, scale: 0.92, duration: 80 });
-    });
-    btnContainer.on("pointerup", () => {
-      this.tweens.add({ targets: btnContainer, scale: 1, duration: 120 });
-      onClick();
-    });
-    btnContainer.on("pointerout", () => {
-      this.tweens.add({ targets: btnContainer, scale: 1, duration: 120 });
-    });
-
-    container.add(btnContainer);
+    this.hintText?.setText(this.currentHintMessage(n));
   }
 
   private openSettings(): void {
+    if (this.settingsOpen) return;
+    this.settingsOpen = true;
     let tempMax = this.maxNumber;
     let tempAttempts = this.maxAttempts;
     let tempEliminate = this.eliminateMode;
 
-    let settingsContainer: Phaser.GameObjects.Container | null = null;
-
-    const drawSettings = () => {
-      if (settingsContainer) settingsContainer.destroy();
-      settingsContainer = this.add.container(0, 0).setDepth(2000);
-
-      // Semi-transparent background blocker
-      const overlay = this.add
-        .rectangle(0, 0, this.scale.width, this.scale.height, 0x000000, 0.65)
-        .setOrigin(0, 0)
-        .setInteractive();
-      settingsContainer.add(overlay);
-
-      // Panel Dimensions
-      const panelW = Math.min(540, this.scale.width * 0.9);
-      const panelH = Math.min(460, this.scale.height * 0.85);
-      const cx = this.scale.width / 2;
-      const cy = this.scale.height / 2;
-
-      const panel = this.add.graphics();
-      panel.fillStyle(PALETTE.cream, 1);
-      panel.fillRoundedRect(cx - panelW / 2, cy - panelH / 2, panelW, panelH, 28);
-      panel.lineStyle(6, PALETTE.yellow, 1);
-      panel.strokeRoundedRect(cx - panelW / 2, cy - panelH / 2, panelW, panelH, 28);
-      settingsContainer.add(panel);
-
-      // Title
-      const title = this.add
-        .text(cx, cy - panelH / 2 + 38, "🔮 Game Settings 🔮", {
-          fontFamily: FONT_DISPLAY,
-          fontSize: "28px",
-          color: PALETTE_CSS.textDark,
-          fontStyle: "700",
-        })
-        .setOrigin(0.5);
-      settingsContainer.add(title);
-
-      // Row 1: Number Range
-      const rangeY = cy - 90;
-      const rangeLabel = this.add
-        .text(cx, rangeY - 26, "Number Range", {
-          fontFamily: FONT_BODY,
-          fontSize: "18px",
-          color: PALETTE_CSS.textDark,
-          fontStyle: "600",
-        })
-        .setOrigin(0.5);
-      settingsContainer.add(rangeLabel);
-
-      const rangeOptions = [10, 20, 50, 100];
-      const rangeSpacing = 100;
-      rangeOptions.forEach((opt, idx) => {
-        const bx = cx + (idx - 1.5) * rangeSpacing;
-        this.createSettingButton(
-          settingsContainer!,
-          bx,
-          rangeY,
-          85,
-          40,
-          `1-${opt}`,
-          tempMax === opt,
-          () => {
-            this.audio.playSfx("tap-soft");
-            tempMax = opt;
-            drawSettings();
-          }
-        );
-      });
-
-      // Row 2: Max Attempts
-      const attemptsY = cy + 10;
-      const attemptsLabel = this.add
-        .text(cx, attemptsY - 26, "Max Attempts", {
-          fontFamily: FONT_BODY,
-          fontSize: "18px",
-          color: PALETTE_CSS.textDark,
-          fontStyle: "600",
-        })
-        .setOrigin(0.5);
-      settingsContainer.add(attemptsLabel);
-
-      const attemptsOptions = [3, 5, 7, 10];
-      attemptsOptions.forEach((opt, idx) => {
-        const bx = cx + (idx - 1.5) * rangeSpacing;
-        this.createSettingButton(
-          settingsContainer!,
-          bx,
-          attemptsY,
-          85,
-          40,
-          String(opt),
-          tempAttempts === opt,
-          () => {
-            this.audio.playSfx("tap-soft");
-            tempAttempts = opt;
-            drawSettings();
-          }
-        );
-      });
-
-      // Row 3: Card Elimination Toggle
-      const eliminateY = cy + 110;
-      const eliminateLabel = this.add
-        .text(cx, eliminateY - 26, "Card Elimination (Assistant Mode)", {
-          fontFamily: FONT_BODY,
-          fontSize: "18px",
-          color: PALETTE_CSS.textDark,
-          fontStyle: "600",
-        })
-        .setOrigin(0.5);
-      settingsContainer.add(eliminateLabel);
-
-      const eliminateOptions = [
-        { label: "ON (Eliminate)", val: true },
-        { label: "OFF (Normal)", val: false },
-      ];
-      eliminateOptions.forEach((opt, idx) => {
-        const bx = cx + (idx - 0.5) * 150;
-        this.createSettingButton(
-          settingsContainer!,
-          bx,
-          eliminateY,
-          130,
-          40,
-          opt.label,
-          tempEliminate === opt.val,
-          () => {
-            this.audio.playSfx("tap-soft");
-            tempEliminate = opt.val;
-            drawSettings();
-          }
-        );
-      });
-
-      // Row 4: Save & Close Button
-      const saveBtn = new Button(this, cx, cy + panelH / 2 - 50, {
-        label: "Save & Restart",
-        width: 240,
-        height: 64,
-        fontSize: 24,
-        color: PALETTE.green,
-        shadowColor: PALETTE.greenDark,
-        onClick: () => {
-          this.audio.playSfx("win-chime");
-          this.maxNumber = tempMax;
-          this.maxAttempts = tempAttempts;
-          this.eliminateMode = tempEliminate;
-          settingsContainer?.destroy();
-          this.startRound();
+    new SettingsPanel(this, {
+      title: "🔮 Oracle Settings 🔮",
+      audio: this.audio,
+      rows: [
+        {
+          label: "Number Range",
+          value: tempMax,
+          options: [
+            { label: "1-10", value: 10 },
+            { label: "1-20", value: 20 },
+            { label: "1-50", value: 50 },
+            { label: "1-100", value: 100 },
+          ],
+          onChange: (v: 10 | 20 | 50 | 100) => {
+            tempMax = v;
+          },
         },
-      });
-      settingsContainer.add(saveBtn);
-
-      // Close (X) button in top-right of panel
-      const closeBtn = new Button(this, cx + panelW / 2 - 32, cy - panelH / 2 + 32, {
-        label: "❌",
-        width: 48,
-        height: 48,
-        fontSize: 18,
-        color: PALETTE.red,
-        shadowColor: PALETTE.redDark,
-        onClick: () => {
-          this.audio.playSfx("tap-soft");
-          settingsContainer?.destroy();
+        {
+          label: "Max Attempts",
+          value: tempAttempts,
+          options: [
+            { label: "3", value: 3 },
+            { label: "5", value: 5 },
+            { label: "7", value: 7 },
+            { label: "10", value: 10 },
+          ],
+          onChange: (v: 3 | 5 | 7 | 10) => {
+            tempAttempts = v;
+          },
         },
-      });
-      settingsContainer.add(closeBtn);
-    };
-
-    drawSettings();
+        {
+          label: "Assistant Mode (Cross Out Numbers)",
+          value: tempEliminate,
+          options: [
+            { label: "ON (Helpful)", value: true },
+            { label: "OFF (Classic)", value: false },
+          ],
+          onChange: (v: boolean) => {
+            tempEliminate = v;
+          },
+        },
+      ],
+      saveLabel: "Save & Restart",
+      onSave: () => {
+        this.maxNumber = tempMax;
+        this.maxAttempts = tempAttempts;
+        this.eliminateMode = tempEliminate;
+        this.settingsOpen = false;
+        this.startRound();
+      },
+      onClose: () => {
+        this.settingsOpen = false;
+      },
+    });
   }
 }

@@ -68,7 +68,7 @@ export const GAME_REGISTRY: GameDef[] = [
     title: "Duck\nGallery",
     sceneKey: "DuckGalleryScene",
     emoji: "🦆",
-    color: PALETTE.pink,
-    shadowColor: PALETTE.pinkDark,
+    color: PALETTE.teal,
+    shadowColor: PALETTE.tealDark,
   },
 ];
