@@ -15,6 +15,11 @@ export class HubScene extends Phaser.Scene {
   private layoutObjects: Phaser.GameObjects.GameObject[] = [];
   private timers: Phaser.Time.TimerEvent[] = [];
   private muteButton?: Button;
+  /** Menu cards, kept for the keyboard / controller ring (13 Dec 2026 controller sweep). */
+  private tiles: { c: Phaser.GameObjects.Container; game: GameDef; size: number }[] = [];
+  private pick = -1;
+  private ring?: Phaser.GameObjects.Graphics;
+  private keyHandler = (e: KeyboardEvent) => this.onMenuKey(e);
   private resizeHandler = (gameSize: Phaser.Structs.Size) =>
     this.buildLayout(gameSize.width, gameSize.height);
 
@@ -24,9 +29,14 @@ export class HubScene extends Phaser.Scene {
 
   create(): void {
     this.audio = new AudioManager(this);
+    this.pick = -1;
     this.buildLayout(this.scale.width, this.scale.height);
     this.scale.on("resize", this.resizeHandler);
+    // Arrow keys (the D-pad) move a yellow ring between the cards; Enter or Space (A / Start)
+    // opens the ringed card. Same keys the Games Arcade controller layer sends.
+    window.addEventListener("keydown", this.keyHandler);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      window.removeEventListener("keydown", this.keyHandler);
       this.scale.off("resize", this.resizeHandler);
       this.clearLayout();
     });
@@ -43,6 +53,54 @@ export class HubScene extends Phaser.Scene {
     this.layoutObjects.forEach((o) => o.destroy());
     this.layoutObjects = [];
     this.muteButton = undefined;
+    this.tiles = [];
+    this.ring = undefined;
+  }
+
+  /** The first press only shows the ring on the first card, so a child sees where they are. */
+  private onMenuKey(e: KeyboardEvent): void {
+    if (!this.sys.isActive() || !this.tiles.length) return;
+    if (!/^(Arrow(Left|Right|Up|Down)| |Enter)$/.test(e.key)) return;
+    e.preventDefault();
+    if (!this.ring || this.pick < 0 || this.pick >= this.tiles.length) {
+      this.pick = 0;
+      this.drawRing();
+      return;
+    }
+    if (e.key === " " || e.key === "Enter") {
+      if (e.repeat) return;
+      this.audio.playSfx("button-click");
+      this.scene.start(this.tiles[this.pick].game.sceneKey);
+      return;
+    }
+    const a = this.tiles[this.pick].c;
+    let best = -1;
+    let bestD = Infinity;
+    this.tiles.forEach((t, i) => {
+      const dx = t.c.x - a.x;
+      const dy = t.c.y - a.y;
+      const along = ({ ArrowRight: dx, ArrowLeft: -dx, ArrowDown: dy, ArrowUp: -dy } as Record<string, number>)[e.key];
+      const across = e.key === "ArrowLeft" || e.key === "ArrowRight" ? Math.abs(dy) : Math.abs(dx);
+      if (i === this.pick || along <= 2) return;
+      if (along + across * 2 < bestD) {
+        bestD = along + across * 2;
+        best = i;
+      }
+    });
+    if (best >= 0) this.pick = best;
+    this.drawRing();
+  }
+
+  private drawRing(): void {
+    const t = this.tiles[this.pick];
+    if (!t) return;
+    if (!this.ring || !this.ring.scene) this.ring = this.track(this.add.graphics().setDepth(20));
+    const n = t.size;
+    const pad = 10;
+    this.ring
+      .clear()
+      .lineStyle(8, 0xffe14d, 1)
+      .strokeRoundedRect(t.c.x - n / 2 - pad, t.c.y - n / 2 - pad, n + pad * 2, n + pad * 2 + 8, 34);
   }
 
   private buildLayout(width: number, height: number): void {
@@ -129,8 +187,10 @@ export class HubScene extends Phaser.Scene {
       const rowOffset = ((cols - inRow) * cellW) / 2;
       const cx = 16 + rowOffset + cellW * col + cellW / 2;
       const cy = gridTop + cellH * row + cellH / 2;
-      this.track(this.createTile(cx, cy, tileSize, game, i));
+      const tile = this.track(this.createTile(cx, cy, tileSize, game, i));
+      this.tiles.push({ c: tile, game, size: tileSize });
     });
+    if (this.pick >= 0) this.drawRing(); // keep the ring after a resize
   }
 
   private drawMidwaySilhouettes(width: number, height: number, horizonY: number): void {
