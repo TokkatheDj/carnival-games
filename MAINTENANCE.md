@@ -98,3 +98,30 @@ Deploy: run `npm run build` first, then `netlify deploy --prod --dir=dist` — d
 - Committed (`62a4f04`) and pushed to `origin/master`; Netlify CD rebuilt and deployed.
   Verified live: `carnival-games-119.netlify.app` now serves `index-CkQMOFy-.js`, hub
   renders, no page errors.
+
+## 2026-11-18 - check before every deploy (Claude, Surface)
+- Live address (from Netlify, 18 Nov): https://play-carnival.netlify.app - older notes here may name an earlier site name.
+- Before `netlify deploy --prod`, run:
+
+      node "C:\Users\tokka\Claude Local\cowork apps\predeploy_check.js" "G:\My Drive\Netlify Apps\carnival-games"
+
+  It says SAME AS LIVE (nothing to deploy), NEW CHANGES (fine), ROLLBACK (this folder is older
+  than live and differs - deploying would put an old version back) or NOT WHOLE (a page is cut off
+  or a script doesn't parse). Stop on ROLLBACK or NOT WHOLE.
+- **DO NOT DEPLOY FROM THIS FOLDER YET (ROLLBACK on 18 Nov):** this folder's dist/ is the 24 Jun 2026 build, but the live site was deployed 17 Oct from a different, newer build (it loads assets/index-ByRx3HFi.js plus icons and a manifest that dist/ doesn't have). Find where the
+  17 Oct build came from (probably a project on the desktop) and copy its dist/ here first.
+
+## 2026-11-18 - dist/ replaced with the live build (Claude, desktop)
+- The 17 Oct build was NOT in the desktop's Projects folder (that folder is an empty leftover). It
+  was only in a Claude job temp folder on the desktop:
+  (a `netlify-dist` folder in that job's temp space). This dist/ is now
+  the only durable copy of it.
+- A sibling build, `...\tmp\carnival-work\dist`, has the same JS bundle but a different
+  index.html, sw.js, manifest.json and icon.svg - it is NOT what is live; not used.
+- dist/ was mirrored from netlify-dist (old bundles index-Ca5gskWI.js / index-DMZo2Y6y.js removed).
+  Old dist/ saved at `_backups\carnival-games-dist-before-2026-11-18`.
+- Checked by hand: all 7 servable files and the root page are byte-identical to
+  https://play-carnival.netlify.app (SHA-1). `_headers` can't be fetched, so it is unchecked.
+- STILL OWED: predeploy_check.js exists only on the Surface (not on the desktop, Drive or git),
+  so its SAME AS LIVE verdict has not been run. The DO NOT DEPLOY line above stands until it has.
+- RESOLVED 18 Nov 2026, 17:35: dist/ replaced with the 17 Oct live build; predeploy_check says SAME AS LIVE. Safe to deploy from this folder again.

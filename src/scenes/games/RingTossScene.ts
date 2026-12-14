@@ -1,37 +1,53 @@
 import Phaser from "phaser";
 import { BaseScene } from "../BaseScene";
 import { ScoreBadge } from "../../ui/ScoreBadge";
+import { SettingsPanel } from "../../ui/SettingsPanel";
 import { FONT_BODY, FONT_DISPLAY, PALETTE, PALETTE_CSS } from "../../config/theme";
+import {
+  drawCarnivalAwning,
+  drawMidwaySky,
+  drawWoodCounter,
+  spawnConfettiBurst,
+  spawnScorePopup,
+  spawnTapRipple,
+} from "../../ui/CarnivalVisuals";
 
-const PEG_COLORS = [
-  { color: PALETTE.red, shadow: PALETTE.redDark, name: "Red" },
-  { color: PALETTE.blue, shadow: PALETTE.blueDark, name: "Blue" },
-  { color: PALETTE.green, shadow: PALETTE.greenDark, name: "Green" },
+const PEG_PALETTE = [
+  { color: PALETTE.red, shadow: PALETTE.redDark, rim: 0xff8fa3 },
+  { color: PALETTE.blue, shadow: PALETTE.blueDark, rim: 0x72efdd },
+  { color: PALETTE.green, shadow: PALETTE.greenDark, rim: 0x9ef0c8 },
+  { color: PALETTE.purple, shadow: PALETTE.purpleDark, rim: 0xc8a2ff },
+  { color: PALETTE.orange, shadow: PALETTE.orangeDark, rim: 0xffca7a },
 ];
 
+type LuckyMode = "classic" | "moving";
+
 /**
- * Reimagined Ring Toss.
- * Tap-to-Toss timing/targeting game:
- * - Three pegs sit on the screen. One random peg is the "Lucky Target" and lights up.
- * - Tap near or on any peg to toss a ring at it.
- * - The ring flies with a beautiful, smooth parabolic 3D arc tween and loops over the peg.
- * - Playing is 100% reliable, eliminating clunky physics drags.
+ * Reimagined Ring Toss booth:
+ * - Stylized Carnival Bottles on a wooden booth counter.
+ * - One Lucky Bottle glows with a golden halo + bouncing star for +2 bonus points!
+ * - Smooth 3D-arc tossing animation with ring shadow, spin, and snug settle bounce.
  */
 export class RingTossScene extends BaseScene {
   private layoutObjects: Phaser.GameObjects.GameObject[] = [];
+  private timers: Phaser.Time.TimerEvent[] = [];
   private scoreBadge?: ScoreBadge;
   private statusText?: Phaser.GameObjects.Text;
   private ring?: Phaser.GameObjects.Text;
-  
+  private ringShadow?: Phaser.GameObjects.Ellipse;
+
   private pegPositions: { x: number; y: number }[] = [];
-  private pegGraphics: Phaser.GameObjects.Graphics[] = [];
+  private activePegHalo?: Phaser.GameObjects.Arc;
   private activePegIndicator?: Phaser.GameObjects.Text;
-  
+
   private ringStart = { x: 0, y: 0 };
   private pegRowY = 0;
   private pegRadius = 30;
   private activePegIndex = 0;
-  
+
+  private pegCount: 3 | 5 = 3;
+  private luckyMode: LuckyMode = "classic";
+  private settingsOpen = false;
   private inFlight = false;
   private scoreValue = 0;
 
@@ -40,8 +56,15 @@ export class RingTossScene extends BaseScene {
   }
 
   protected onCreate(): void {
-    // Tap to toss at the nearest peg
+    this.settingsOpen = false;
+    this.inFlight = false;
+
+    this.createSettingsChrome(() => this.openSettings());
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => this.tossRing(pointer));
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.clearLayout();
+    });
+
     this.layoutAll(this.scale.width, this.scale.height);
   }
 
@@ -55,121 +78,169 @@ export class RingTossScene extends BaseScene {
   }
 
   private clearLayout(): void {
+    this.timers.forEach((t) => t.remove(false));
+    this.timers = [];
+    this.activePegHalo?.destroy();
+    this.activePegHalo = undefined;
     this.activePegIndicator?.destroy();
     this.activePegIndicator = undefined;
-    this.pegGraphics = [];
     this.layoutObjects.forEach((o) => o.destroy());
     this.layoutObjects = [];
     this.ring = undefined;
+    this.ringShadow = undefined;
   }
 
   private layoutAll(width: number, height: number): void {
+    const previousScore = this.scoreBadge?.getValue() ?? this.scoreValue;
+    this.scoreValue = previousScore;
+
     this.clearLayout();
     this.inFlight = false;
     this.cameras.main.setBackgroundColor(PALETTE_CSS.skyDeep);
 
-    // Draw background (Midway tent back & wooden table)
-    const bg = this.add.graphics();
-    bg.fillStyle(PALETTE.skyDeep, 1);
-    bg.fillRect(0, 0, width, height * 0.78);
-    bg.fillStyle(PALETTE.orange, 1);
-    bg.fillRect(0, height * 0.78, width, height * 0.22);
-    this.track(bg);
+    const header = this.getHeaderMetrics(width, height);
+    const tableTopY = Math.max(header.topAreaHeight + 130, height * 0.48);
 
-    // Title
+    drawMidwaySky(this, width, height, tableTopY, (o) => this.track(o), this.timers);
+    drawWoodCounter(this, width, tableTopY, height - tableTopY, (o) => this.track(o), 3);
+    drawCarnivalAwning(this, width, header.isNarrow ? 48 : 56, (o) => this.track(o), this.timers, 35);
+
     this.track(
       this.add
-        .text(width / 2, Math.max(40, height * 0.05), "🎯 Ring Toss 🎯", {
+        .text(width / 2, header.titleY, "🎯 Ring Toss 🎯", {
           fontFamily: FONT_DISPLAY,
           fontSize: `${Phaser.Math.Clamp(width * 0.036, 20, 32)}px`,
           color: "#ffffff",
           fontStyle: "700",
+          stroke: "#1a0e2e",
+          strokeThickness: 6,
         })
         .setOrigin(0.5)
-        .setPadding(12),
+        .setPadding(10)
+        .setDepth(50),
     );
 
-    // Score Badge
-    this.scoreBadge = this.track(new ScoreBadge(this, width - 190, Math.max(40, height * 0.05), this.scoreValue));
+    this.scoreBadge = this.track(new ScoreBadge(this, header.badgeX, header.badgeY, this.scoreValue));
 
-    // Peg positions
-    this.pegRowY = Math.max(170, height * 0.32);
-    this.pegRadius = Phaser.Math.Clamp(width * 0.045, 26, 40);
-    const margin = width * 0.22;
-    this.pegPositions = [
-      { x: margin, y: this.pegRowY },
-      { x: width / 2, y: this.pegRowY },
-      { x: width - margin, y: this.pegRowY },
-    ];
+    // Peg positions perched on the counter shelf
+    this.pegRowY = tableTopY - 4;
+    this.pegRadius = Phaser.Math.Clamp(width * (this.pegCount === 5 ? 0.036 : 0.044), 22, 38);
+    const margin = Math.max(70, width * (this.pegCount === 5 ? 0.14 : 0.2));
+    const span = width - margin * 2;
+    this.pegPositions = [];
+    for (let i = 0; i < this.pegCount; i++) {
+      const px = margin + (span * i) / (this.pegCount - 1);
+      this.pegPositions.push({ x: px, y: this.pegRowY });
+      this.drawBottlePeg(px, this.pegRowY, this.pegRadius, PEG_PALETTE[i % PEG_PALETTE.length]);
+    }
 
-    // Draw the wooden shelf/table base under pegs
-    const table = this.add.graphics();
-    table.fillStyle(0x5c3a21, 1); // Dark wood
-    table.fillRect(0, this.pegRowY + 14, width, 18);
-    table.fillStyle(0x3e2513, 0.4);
-    table.fillRect(0, this.pegRowY + 32, width, 6);
-    this.track(table);
+    this.ringStart = { x: width / 2, y: height - Math.max(115, height * 0.16) };
 
-    // Draw pegs
-    this.pegPositions.forEach((pos, i) => {
-      const g = this.add.graphics();
-      this.drawPeg(g, pos.x, pos.y, this.pegRadius, PEG_COLORS[i]);
-      this.track(g);
-      this.pegGraphics.push(g);
-    });
-
-    // Ring starting position at bottom center
-    this.ringStart = { x: width / 2, y: height - Math.max(120, height * 0.16) };
-
-    // Status message
     this.statusText = this.track(
       this.add
-        .text(width / 2, this.ringStart.y + 90, "Tap on a peg to toss the ring!", {
+        .text(width / 2, Math.min(height - 24, this.ringStart.y + 66), "Tap a bottle to toss your ring!", {
           fontFamily: FONT_BODY,
-          fontSize: "20px",
+          fontSize: `${Phaser.Math.Clamp(width * 0.028, 15, 20)}px`,
           color: "#ffffff",
+          stroke: "#1a0e2e",
+          strokeThickness: 4,
           align: "center",
-          wordWrap: { width: width * 0.8 },
+          wordWrap: { width: width * 0.85 },
         })
-        .setOrigin(0.5),
+        .setOrigin(0.5)
+        .setDepth(50),
     );
 
-    // Initial target peg selection
     this.selectNewTarget();
-
-    // Spawn the ring
     this.spawnRing();
+
+    if (this.luckyMode === "moving") {
+      const hopTimer = this.time.addEvent({
+        delay: 2600,
+        loop: true,
+        callback: () => {
+          if (!this.inFlight && !this.settingsOpen) {
+            this.selectNewTarget();
+          }
+        },
+      });
+      this.timers.push(hopTimer);
+    }
   }
 
-  private drawPeg(g: Phaser.GameObjects.Graphics, x: number, y: number, r: number, colorSet: { color: number; shadow: number }): void {
-    g.clear();
-    // shadow / depth
-    g.fillStyle(colorSet.shadow, 1);
-    g.fillRoundedRect(x - r * 0.24, y - r * 1.6, r * 0.48, r * 2.1, 8);
-    // front face
-    g.fillStyle(colorSet.color, 1);
-    g.fillCircle(x, y - r * 1.6, r * 0.48);
+  private drawBottlePeg(
+    x: number,
+    y: number,
+    r: number,
+    colors: { color: number; shadow: number; rim: number },
+  ): void {
+    const g = this.track(this.add.graphics().setDepth(8));
+
+    // Table shadow under bottle
+    g.fillStyle(0x2a1407, 0.45);
+    g.fillEllipse(x, y + 4, r * 1.6, r * 0.48);
+
+    // Bottle body (rounded base + tapered neck)
+    const bodyW = r * 1.05;
+    const bodyH = r * 1.45;
+    const neckW = r * 0.46;
+    const neckH = r * 1.25;
+
+    // Shadow layer
+    g.fillStyle(colors.shadow, 1);
+    g.fillRoundedRect(x - bodyW / 2, y - bodyH + 4, bodyW, bodyH, Math.min(12, bodyW / 2));
+    g.fillRoundedRect(x - neckW / 2, y - bodyH - neckH + 8, neckW, neckH, Math.min(8, neckW / 2));
+
+    // Main vibrant bottle color
+    g.fillStyle(colors.color, 1);
+    g.fillRoundedRect(x - bodyW / 2 + 2, y - bodyH + 4, bodyW - 6, bodyH - 2, Math.min(10, bodyW / 2));
+    g.fillRoundedRect(x - neckW / 2 + 1, y - bodyH - neckH + 8, neckW - 3, neckH, Math.min(8, neckW / 2));
+
+    // Glossy specular streak
+    g.fillStyle(0xffffff, 0.35);
+    g.fillRoundedRect(x - bodyW * 0.28, y - bodyH + 14, bodyW * 0.16, bodyH * 0.6, 4);
+
+    // Bottle cap lip
+    g.fillStyle(colors.rim, 1);
+    g.fillRoundedRect(x - neckW * 0.65, y - bodyH - neckH + 4, neckW * 1.3, 10, 5);
   }
 
   private selectNewTarget(): void {
-    // Pick a random peg
-    this.activePegIndex = Phaser.Math.Between(0, this.pegPositions.length - 1);
+    if (this.pegPositions.length === 0) return;
+    let next = Phaser.Math.Between(0, this.pegPositions.length - 1);
+    if (this.pegPositions.length > 1 && next === this.activePegIndex) {
+      next = (next + 1) % this.pegPositions.length;
+    }
+    this.activePegIndex = next;
     const targetPeg = this.pegPositions[this.activePegIndex];
 
-    // Remove old indicator
+    this.activePegHalo?.destroy();
     this.activePegIndicator?.destroy();
 
-    // Spawn a bouncy star indicator above the target peg
+    this.activePegHalo = this.add
+      .circle(targetPeg.x, targetPeg.y - this.pegRadius * 1.5, this.pegRadius * 1.15, PALETTE.yellow, 0.18)
+      .setStrokeStyle(4, PALETTE.yellow, 0.85)
+      .setDepth(6);
+    this.tweens.add({
+      targets: this.activePegHalo,
+      scale: { from: 0.92, to: 1.16 },
+      alpha: { from: 0.85, to: 0.35 },
+      duration: 620,
+      yoyo: true,
+      repeat: -1,
+      ease: "Sine.easeInOut",
+    });
+
     this.activePegIndicator = this.add
-      .text(targetPeg.x, targetPeg.y - this.pegRadius * 2.5, "⭐", { fontSize: "36px" })
+      .text(targetPeg.x, targetPeg.y - this.pegRadius * 3.2, "⭐", { fontSize: "34px" })
       .setPadding(10)
       .setOrigin(0.5)
       .setDepth(15);
 
     this.tweens.add({
       targets: this.activePegIndicator,
-      y: targetPeg.y - this.pegRadius * 2.8,
-      duration: 500,
+      y: targetPeg.y - this.pegRadius * 3.55,
+      duration: 480,
       yoyo: true,
       repeat: -1,
       ease: "Sine.easeInOut",
@@ -177,21 +248,27 @@ export class RingTossScene extends BaseScene {
   }
 
   private spawnRing(): void {
-    const fontSize = Phaser.Math.Clamp(this.scale.width * 0.065, 46, 64);
-    this.ring = this.add
-      .text(this.ringStart.x, this.ringStart.y, "🛟", { fontSize: `${fontSize}px` })
-      .setPadding(16)
-      .setOrigin(0.5)
-      .setDepth(20);
-    this.track(this.ring);
+    const fontSize = Phaser.Math.Clamp(this.scale.width * 0.065, 44, 62);
+    this.ringShadow = this.track(
+      this.add.ellipse(this.ringStart.x, this.ringStart.y + fontSize * 0.42, fontSize * 0.85, 16, 0x000000, 0.28).setDepth(18),
+    );
+    this.ring = this.track(
+      this.add
+        .text(this.ringStart.x, this.ringStart.y, "🛟", { fontSize: `${fontSize}px` })
+        .setPadding(16)
+        .setOrigin(0.5)
+        .setDepth(20),
+    );
   }
 
   private tossRing(pointer: Phaser.Input.Pointer): void {
+    if (this.settingsOpen || this.isChromeTap(pointer)) return;
     if (this.inFlight || !this.ring) return;
+
     this.inFlight = true;
     this.statusText?.setText("");
+    spawnTapRipple(this, pointer.x, pointer.y, PALETTE.yellow, 38, 15);
 
-    // Find the closest peg to the tap X position
     let closestIndex = 0;
     let minDist = Infinity;
     this.pegPositions.forEach((pos, idx) => {
@@ -203,35 +280,47 @@ export class RingTossScene extends BaseScene {
     });
 
     const targetPeg = this.pegPositions[closestIndex];
+    const landY = targetPeg.y - this.pegRadius * 1.45;
+    this.audio.playSfx("whoosh");
 
-    // Play toss sound
-    this.audio.playSfx("tap-soft");
+    if (this.ringShadow) {
+      this.tweens.add({
+        targets: this.ringShadow,
+        x: targetPeg.x,
+        y: targetPeg.y + 8,
+        scale: 0.55,
+        alpha: 0.16,
+        duration: 640,
+        ease: "Quad.easeOut",
+      });
+    }
 
-    // Tween the ring to the target peg
-    // Parabolic arc: move to target X, Y, and scale up/down
+    // Ring travels over the bottle neck with 3D scale arc and spin
     this.tweens.add({
       targets: this.ring,
       x: targetPeg.x,
-      y: targetPeg.y - 12, // Land slightly below the peg tip to look "looped"
-      duration: 700,
+      y: landY,
+      angle: 360,
+      duration: 640,
       ease: "Quad.easeOut",
       onComplete: () => this.checkLanding(closestIndex),
     });
 
-    // Scale tween for the 3D-like depth arc
     this.tweens.add({
       targets: this.ring,
-      scaleX: { from: 1, to: 1.45 },
-      scaleY: { from: 1, to: 1.45 },
-      duration: 350,
+      scaleX: { from: 1, to: 1.42 },
+      scaleY: { from: 1, to: 1.42 },
+      duration: 320,
       yoyo: true,
       ease: "Sine.easeOut",
       onComplete: () => {
-        // Drop down onto the peg snugly
+        if (!this.ring?.scene) return;
         this.tweens.add({
           targets: this.ring,
-          scale: 0.85,
+          scale: 0.82,
+          y: landY + 14,
           duration: 150,
+          ease: "Bounce.easeOut",
         });
       },
     });
@@ -239,53 +328,93 @@ export class RingTossScene extends BaseScene {
 
   private checkLanding(pegIndex: number): void {
     const isLuckyHit = pegIndex === this.activePegIndex;
-    this.audio.playSfx("clink");
-    
-    // Calculate score
     const points = isLuckyHit ? 2 : 1;
+
+    this.audio.playSfx(isLuckyHit ? "win-chime" : "clink");
     this.scoreValue += points;
     this.scoreBadge?.addScore(points);
 
-    // Visual effect feedback
     const targetPeg = this.pegPositions[pegIndex];
-    this.celebrate(targetPeg.x, targetPeg.y - this.pegRadius * 1.2);
+    const burstY = targetPeg.y - this.pegRadius * 1.6;
+    spawnConfettiBurst(this, targetPeg.x, burstY, isLuckyHit ? 16 : 9, 70, 30);
+    spawnScorePopup(
+      this,
+      targetPeg.x,
+      burstY - 22,
+      isLuckyHit ? "LUCKY +2! ⭐" : "Ringer! +1",
+      isLuckyHit ? PALETTE_CSS.yellow : "#ffffff",
+      isLuckyHit ? 28 : 24,
+      40,
+    );
 
     if (isLuckyHit) {
-      this.statusText?.setText("Bullseye! Lucky peg +2!");
+      this.statusText?.setText("Bullseye! Lucky Star Bottle +2!");
       this.selectNewTarget();
     } else {
       this.statusText?.setText("Ringer! Nice toss!");
     }
 
-    // Short delay before resetting ring
-    this.time.delayedCall(1100, () => this.resetRing());
-  }
-
-  private celebrate(x: number, y: number): void {
-    for (let i = 0; i < 6; i++) {
-      const spark = this.add
-        .text(x + Phaser.Math.Between(-25, 25), y + Phaser.Math.Between(-15, 15), "✨", { fontSize: "24px" })
-        .setPadding(8)
-        .setOrigin(0.5)
-        .setDepth(15);
-      
-      this.tweens.add({
-        targets: spark,
-        x: spark.x + Phaser.Math.Between(-30, 30),
-        y: spark.y - Phaser.Math.Between(30, 60),
-        alpha: 0,
-        scale: 0.3,
-        duration: 550 + Phaser.Math.Between(0, 150),
-        onComplete: () => spark.destroy(),
-      });
-    }
+    const resetTimer = this.time.delayedCall(950, () => this.resetRing());
+    this.timers.push(resetTimer);
   }
 
   private resetRing(): void {
-    if (!this.ring) return;
+    if (!this.ring || !this.ring.scene) return;
     this.ring.setPosition(this.ringStart.x, this.ringStart.y);
     this.ring.setScale(1);
+    this.ring.setAngle(0);
+    if (this.ringShadow?.scene) {
+      const fontSize = Phaser.Math.Clamp(this.scale.width * 0.065, 44, 62);
+      this.ringShadow.setPosition(this.ringStart.x, this.ringStart.y + fontSize * 0.42);
+      this.ringShadow.setScale(1);
+      this.ringShadow.setAlpha(0.28);
+    }
     this.inFlight = false;
-    this.statusText?.setText("Tap on a peg to toss the ring!");
+    this.statusText?.setText("Tap a bottle to toss your ring!");
+  }
+
+  private openSettings(): void {
+    if (this.settingsOpen) return;
+    this.settingsOpen = true;
+    let tempPegs: 3 | 5 = this.pegCount;
+    let tempMode: LuckyMode = this.luckyMode;
+
+    new SettingsPanel(this, {
+      title: "🎯 Ring Toss Settings 🎯",
+      audio: this.audio,
+      rows: [
+        {
+          label: "Number of Bottles",
+          value: tempPegs,
+          options: [
+            { label: "3 Bottles", value: 3 },
+            { label: "5 Bottles", value: 5 },
+          ],
+          onChange: (v: 3 | 5) => {
+            tempPegs = v;
+          },
+        },
+        {
+          label: "Lucky Star Mode",
+          value: tempMode,
+          options: [
+            { label: "Classic", value: "classic" },
+            { label: "Moving Star", value: "moving" },
+          ],
+          onChange: (v: LuckyMode) => {
+            tempMode = v;
+          },
+        },
+      ],
+      onSave: () => {
+        this.pegCount = tempPegs;
+        this.luckyMode = tempMode;
+        this.settingsOpen = false;
+        this.layoutAll(this.scale.width, this.scale.height);
+      },
+      onClose: () => {
+        this.settingsOpen = false;
+      },
+    });
   }
 }

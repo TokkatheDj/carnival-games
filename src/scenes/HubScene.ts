@@ -3,17 +3,17 @@ import { AudioManager } from "../audio/AudioManager";
 import { Button } from "../ui/Button";
 import { FONT_DISPLAY, PALETTE, PALETTE_CSS } from "../config/theme";
 import { GAME_REGISTRY, GameDef } from "../config/gameRegistry";
+import { getTotalStars } from "../config/progress";
+import { drawCarnivalAwning, drawMidwaySky } from "../ui/CarnivalVisuals";
 
 /**
- * The carnival "midway" — always rebuilt from scratch on orientation
- * change (cheap, infrequent event) rather than incrementally repositioned,
- * which keeps the grid math simple for both portrait and landscape.
+ * The carnival "midway" — rebuilt cleanly on orientation/size change so the
+ * grid math stays crisp for both portrait phones and landscape tablets.
  */
 export class HubScene extends Phaser.Scene {
   private audio!: AudioManager;
-  private tiles: Phaser.GameObjects.Container[] = [];
-  private bg?: Phaser.GameObjects.Graphics;
-  private titleText?: Phaser.GameObjects.Text;
+  private layoutObjects: Phaser.GameObjects.GameObject[] = [];
+  private timers: Phaser.Time.TimerEvent[] = [];
   private muteButton?: Button;
   private resizeHandler = (gameSize: Phaser.Structs.Size) =>
     this.buildLayout(gameSize.width, gameSize.height);
@@ -28,65 +28,85 @@ export class HubScene extends Phaser.Scene {
     this.scale.on("resize", this.resizeHandler);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.scale.off("resize", this.resizeHandler);
+      this.clearLayout();
     });
   }
 
-  private clearLayout(): void {
-    this.bg?.destroy();
-    this.titleText?.destroy();
-    this.muteButton?.destroy();
-    this.tiles.forEach((t) => t.destroy());
-    this.tiles = [];
+  private track<T extends Phaser.GameObjects.GameObject>(obj: T): T {
+    this.layoutObjects.push(obj);
+    return obj;
   }
 
-  private topBarHeight(height: number): number {
-    return Math.max(90, height * 0.16);
+  private clearLayout(): void {
+    this.timers.forEach((t) => t.remove(false));
+    this.timers = [];
+    this.layoutObjects.forEach((o) => o.destroy());
+    this.layoutObjects = [];
+    this.muteButton = undefined;
   }
 
   private buildLayout(width: number, height: number): void {
     this.clearLayout();
     this.cameras.main.setBackgroundColor(PALETTE_CSS.skyDeep);
 
-    this.bg = this.add.graphics();
-    this.bg.setDepth(0);
-    this.drawBackdrop(width, height);
+    const isNarrow = width < 620;
+    const horizonY = height * 0.74;
 
-    const topBar = this.topBarHeight(height);
-    const titleFontSize = Phaser.Math.Clamp(width * 0.04, 24, 42);
+    drawMidwaySky(this, width, height, horizonY, (o) => this.track(o), this.timers);
+    this.drawMidwaySilhouettes(width, height, horizonY);
 
-    this.titleText = this.add
-      .text(width / 2, topBar / 2, "🎪 Carnival Games 🎪", {
-        fontFamily: FONT_DISPLAY,
-        fontSize: `${titleFontSize}px`,
-        color: "#ffffff",
-        fontStyle: "700",
-        align: "center",
-      })
-      .setOrigin(0.5)
-      .setPadding(12)
-      .setDepth(5);
+    const awningH = isNarrow ? 54 : 62;
+    drawCarnivalAwning(this, width, awningH, (o) => this.track(o), this.timers, 3);
 
-    this.muteButton = new Button(this, width - 56, 56, {
-      label: this.audio.isMuted() ? "🔇" : "🔊",
-      width: 72,
-      height: 72,
-      fontSize: 28,
-      color: PALETTE.pink,
-      shadowColor: PALETTE.pinkDark,
-      onClick: () => {
-        const muted = this.audio.toggleMute();
-        this.muteButton?.setLabel(muted ? "🔇" : "🔊");
-      },
-    });
-    this.muteButton.setDepth(10);
+    // Total Stars ticket pill (top-left)
+    this.createStarCounter(isNarrow ? 84 : 102, isNarrow ? 46 : 54);
 
-    const gridTop = topBar + 16;
-    const gridHeight = height - gridTop - 24;
+    // Mute button (top-right)
+    const muteSize = isNarrow ? 66 : 76;
+    this.muteButton = this.track(
+      new Button(this, width - (isNarrow ? 46 : 56), isNarrow ? 46 : 54, {
+        label: this.audio.isMuted() ? "🔇" : "🔊",
+        width: muteSize,
+        height: muteSize,
+        minSize: 64,
+        fontSize: isNarrow ? 26 : 30,
+        color: PALETTE.pink,
+        shadowColor: PALETTE.pinkDark,
+        onClick: () => {
+          const muted = this.audio.toggleMute();
+          this.muteButton?.setLabel(muted ? "🔇" : "🔊");
+          if (!muted) this.audio.playSfx("button-click");
+        },
+      }),
+    );
+    this.muteButton.setDepth(20);
+
+    // Title
+    const topBar = isNarrow ? 148 : Math.max(114, height * 0.16);
+    const titleY = isNarrow ? 110 : topBar * 0.56;
+    const titleFontSize = Phaser.Math.Clamp(width * 0.044, 24, 42);
+
+    this.track(
+      this.add
+        .text(width / 2, titleY, "🎪 Carnival Games 🎪", {
+          fontFamily: FONT_DISPLAY,
+          fontSize: `${titleFontSize}px`,
+          color: "#ffffff",
+          fontStyle: "700",
+          stroke: "#1a0e2e",
+          strokeThickness: 7,
+          align: "center",
+        })
+        .setOrigin(0.5)
+        .setPadding(12)
+        .setDepth(10),
+    );
+
+    const gridTop = topBar + 12;
+    const gridHeight = height - gridTop - 22;
     const gridWidth = width - 32;
 
-    // Pick the column count that gives the biggest tiles for this screen, so
-    // a new game never strands a tiny tile on its own row (7 games on a
-    // landscape tablet: 4 + 3 beats 3 + 3 + 1).
+    // Pick the column count that gives the biggest tiles for this screen
     const count = GAME_REGISTRY.length;
     let cols = 2;
     let best = 0;
@@ -100,18 +120,88 @@ export class HubScene extends Phaser.Scene {
     const rows = Math.ceil(count / cols);
     const cellW = gridWidth / cols;
     const cellH = gridHeight / rows;
-    const tileSize = Math.min(cellW, cellH) * 0.78;
+    const tileSize = Math.min(cellW, cellH) * 0.8;
 
     GAME_REGISTRY.forEach((game, i) => {
       const col = i % cols;
       const row = Math.floor(i / cols);
-      // A short last row is centred rather than left-aligned.
       const inRow = row === rows - 1 ? count - row * cols : cols;
       const rowOffset = ((cols - inRow) * cellW) / 2;
       const cx = 16 + rowOffset + cellW * col + cellW / 2;
       const cy = gridTop + cellH * row + cellH / 2;
-      this.tiles.push(this.createTile(cx, cy, tileSize, game, i));
+      this.track(this.createTile(cx, cy, tileSize, game, i));
     });
+  }
+
+  private drawMidwaySilhouettes(width: number, height: number, horizonY: number): void {
+    const g = this.track(this.add.graphics().setDepth(1));
+
+    // Ground strip
+    g.fillStyle(PALETTE.skyDeepAlt, 1);
+    g.fillRect(0, horizonY, width, height - horizonY);
+
+    // Subtle glowing ground horizon line
+    g.fillStyle(PALETTE.purple, 0.25);
+    g.fillRect(0, horizonY - 3, width, 6);
+
+    // Distant Ferris wheel silhouette on right side
+    const wheelX = width * 0.84;
+    const wheelY = horizonY - Math.min(115, height * 0.14);
+    const wheelR = Math.min(92, height * 0.12);
+    g.lineStyle(4, 0x160b29, 0.7);
+    g.strokeCircle(wheelX, wheelY, wheelR);
+    g.strokeCircle(wheelX, wheelY, wheelR * 0.52);
+    for (let i = 0; i < 8; i++) {
+      const a = (Math.PI * 2 * i) / 8;
+      g.lineBetween(wheelX, wheelY, wheelX + Math.cos(a) * wheelR, wheelY + Math.sin(a) * wheelR);
+      g.fillStyle(PALETTE.yellow, 0.25);
+      g.fillCircle(wheelX + Math.cos(a) * wheelR, wheelY + Math.sin(a) * wheelR, 4);
+    }
+    g.lineBetween(wheelX, wheelY, wheelX - wheelR * 0.45, horizonY);
+    g.lineBetween(wheelX, wheelY, wheelX + wheelR * 0.45, horizonY);
+
+    // Distant carnival tent silhouette on left side
+    const tentX = width * 0.14;
+    const tentW = Math.min(150, width * 0.22);
+    const tentH = Math.min(72, height * 0.09);
+    g.fillStyle(0x160b29, 0.72);
+    g.fillTriangle(tentX - tentW / 2, horizonY, tentX + tentW / 2, horizonY, tentX, horizonY - tentH);
+    g.fillStyle(PALETTE.yellow, 0.35);
+    g.fillCircle(tentX, horizonY - tentH, 4);
+  }
+
+  private createStarCounter(x: number, y: number): void {
+    const total = getTotalStars();
+    const digits = String(total).length;
+    const w = Math.max(132, 98 + digits * 14);
+    const h = 54;
+    const r = h / 2;
+
+    const pill = this.track(this.add.container(x, y).setDepth(20));
+    const bg = this.add.graphics();
+    bg.fillStyle(PALETTE.goldDark, 0.85);
+    bg.fillRoundedRect(-w / 2, -h / 2 + 5, w, h, r);
+    bg.fillStyle(PALETTE.cream, 1);
+    bg.fillRoundedRect(-w / 2, -h / 2, w, h, r);
+    bg.lineStyle(3.5, PALETTE.gold, 1);
+    bg.strokeRoundedRect(-w / 2, -h / 2, w, h, r);
+    pill.add(bg);
+
+    const star = this.add
+      .text(-w / 2 + 30, 0, "⭐", { fontSize: "24px" })
+      .setPadding(6)
+      .setOrigin(0.5);
+    pill.add(star);
+
+    const count = this.add
+      .text(14, 1, String(total), {
+        fontFamily: FONT_DISPLAY,
+        fontSize: "22px",
+        color: PALETTE_CSS.textDark,
+        fontStyle: "700",
+      })
+      .setOrigin(0.5);
+    pill.add(count);
   }
 
   private createTile(
@@ -122,15 +212,33 @@ export class HubScene extends Phaser.Scene {
     index: number,
   ): Phaser.GameObjects.Container {
     const container = this.add.container(x, y);
-    container.setDepth(5);
+    container.setDepth(8);
 
+    const radius = Math.min(28, size / 2);
     const g = this.add.graphics();
+    // Soft ambient shadow
+    g.fillStyle(0x120822, 0.35);
+    g.fillRoundedRect(-size / 2, -size / 2 + 12, size, size, radius);
+    // 3D base shadow
     g.fillStyle(game.shadowColor, 1);
-    g.fillRoundedRect(-size / 2, -size / 2 + 8, size, size, 28);
+    g.fillRoundedRect(-size / 2, -size / 2 + 8, size, size, radius);
+    // Main card face
     g.fillStyle(game.color, 1);
-    g.fillRoundedRect(-size / 2, -size / 2, size, size, 28);
-    g.fillStyle(0xffffff, 0.16);
-    g.fillRoundedRect(-size / 2 + size * 0.08, -size / 2 + size * 0.08, size * 0.84, size * 0.3, 20);
+    g.fillRoundedRect(-size / 2, -size / 2, size, size, radius);
+    // Crisp white inner border rim
+    g.lineStyle(3, 0xffffff, 0.35);
+    g.strokeRoundedRect(-size / 2 + 2, -size / 2 + 2, size - 4, size - 4, Math.max(2, radius - 2));
+    // Clamped top gloss highlight
+    const hw = size * 0.82;
+    const hh = size * 0.28;
+    g.fillStyle(0xffffff, 0.2);
+    g.fillRoundedRect(
+      -hw / 2,
+      -size / 2 + size * 0.08,
+      hw,
+      hh,
+      Math.min(20, hh / 2, hw / 2),
+    );
     container.add(g);
 
     const emoji = this.add
@@ -140,11 +248,13 @@ export class HubScene extends Phaser.Scene {
     container.add(emoji);
 
     const label = this.add
-      .text(0, size * 0.3, game.title, {
+      .text(0, size * 0.28, game.title, {
         fontFamily: FONT_DISPLAY,
-        fontSize: `${Math.max(14, size * 0.1)}px`,
+        fontSize: `${Math.max(14, size * 0.105)}px`,
         color: "#ffffff",
-        fontStyle: "600",
+        fontStyle: "700",
+        stroke: "#2b1b4a",
+        strokeThickness: 4,
         align: "center",
       })
       .setOrigin(0.5);
@@ -153,14 +263,26 @@ export class HubScene extends Phaser.Scene {
     container.setSize(size, size);
     container.setInteractive({ useHandCursor: true });
 
-    container.on("pointerdown", () => {
-      this.tweens.add({ targets: container, scale: 0.92, duration: 80 });
+    let isDown = false;
+    container.on("pointerover", () => {
+      if (isDown) return;
+      this.tweens.add({ targets: container, scale: 1.05, duration: 130, ease: "Sine.easeOut" });
     });
-    const release = () =>
+    container.on("pointerdown", () => {
+      isDown = true;
+      this.tweens.add({ targets: container, scale: 0.92, duration: 75 });
+    });
+    const release = () => {
+      isDown = false;
       this.tweens.add({ targets: container, scale: 1, duration: 160, ease: "Back.easeOut" });
+    };
     container.on("pointerup", () => {
+      const wasDown = isDown;
       release();
-      this.scene.start(game.sceneKey);
+      if (wasDown) {
+        this.audio.playSfx("button-click");
+        this.scene.start(game.sceneKey);
+      }
     });
     container.on("pointerout", release);
 
@@ -171,29 +293,22 @@ export class HubScene extends Phaser.Scene {
       scale: 1,
       alpha: 1,
       duration: 380,
-      delay: 60 * index,
+      delay: 55 * index,
       ease: "Back.easeOut",
+      onComplete: () => {
+        if (!container.scene) return;
+        this.tweens.add({
+          targets: emoji,
+          y: emoji.y - 4,
+          duration: 1400,
+          delay: 120 * index,
+          yoyo: true,
+          repeat: -1,
+          ease: "Sine.easeInOut",
+        });
+      },
     });
 
     return container;
-  }
-
-  private drawBackdrop(width: number, height: number): void {
-    if (!this.bg) return;
-    this.bg.clear();
-    this.bg.fillStyle(PALETTE.skyDeep, 1);
-    this.bg.fillRect(0, 0, width, height);
-    this.bg.fillStyle(PALETTE.skyDeepAlt, 1);
-    this.bg.fillRect(0, height * 0.72, width, height * 0.28);
-
-    const topBar = this.topBarHeight(height);
-    const lightCount = Math.max(6, Math.round(width / 46));
-    const colors = [PALETTE.yellow, PALETTE.pink, PALETTE.blue, PALETTE.green];
-    for (let i = 0; i < lightCount; i++) {
-      const lx = (i + 0.5) * (width / lightCount);
-      const ly = topBar - 8 + Math.sin(i * 0.9) * 6;
-      this.bg.fillStyle(colors[i % colors.length], 1);
-      this.bg.fillCircle(lx, ly, 6);
-    }
   }
 }

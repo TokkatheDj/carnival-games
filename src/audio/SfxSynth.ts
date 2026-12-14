@@ -15,6 +15,7 @@ const NOTE = {
   B5: 987.77,
   C6: 1046.5,
   E6: 1318.51,
+  G6: 1567.98,
 };
 
 interface ToneNote {
@@ -118,6 +119,50 @@ const RECIPES: Record<string, Recipe> = {
       { delay: 0, duration: 0.08, gain: 0.25, filterType: "bandpass", filterFreq: 1100, q: 2 },
     ],
   },
+  "button-click": {
+    tones: [
+      { freq: 580, delay: 0, duration: 0.045, gain: 0.32, wave: "triangle" },
+      { freq: 820, delay: 0.03, duration: 0.055, gain: 0.28, wave: "sine" },
+    ],
+  },
+  "wheel-tick": {
+    tones: [{ freq: 980, delay: 0, duration: 0.025, gain: 0.28, wave: "triangle" }],
+    noises: [{ delay: 0, duration: 0.02, gain: 0.16, filterType: "bandpass", filterFreq: 1800, q: 2.5 }],
+  },
+  "reel-tick": {
+    tones: [{ freq: 520, delay: 0, duration: 0.03, gain: 0.25, wave: "triangle" }],
+  },
+  whoosh: {
+    noises: [
+      { delay: 0, duration: 0.12, gain: 0.2, filterType: "bandpass", filterFreq: 700, q: 1.4 },
+      { delay: 0.05, duration: 0.14, gain: 0.24, filterType: "bandpass", filterFreq: 1400, q: 1.4 },
+    ],
+  },
+  "star-pop": {
+    tones: [
+      { freq: NOTE.C6, delay: 0, duration: 0.12, gain: 0.38 },
+      { freq: NOTE.E6, delay: 0.06, duration: 0.18, gain: 0.42 },
+      { freq: 420, delay: 0, duration: 0.05, gain: 0.22, wave: "triangle" },
+    ],
+  },
+  "balloon-pop": {
+    tones: [{ freq: 460, delay: 0.01, duration: 0.07, gain: 0.3, wave: "triangle" }],
+    noises: [{ delay: 0, duration: 0.075, gain: 0.32, filterType: "bandpass", filterFreq: 1300, q: 1.6 }],
+  },
+  "streak-chime": {
+    tones: [
+      { freq: NOTE.C5, delay: 0, duration: 0.11, gain: 0.4 },
+      { freq: NOTE.E5, delay: 0.06, duration: 0.11, gain: 0.42 },
+      { freq: NOTE.G5, delay: 0.12, duration: 0.11, gain: 0.44 },
+      { freq: NOTE.C6, delay: 0.18, duration: 0.24, gain: 0.48 },
+    ],
+  },
+  sparkle: {
+    tones: [
+      { freq: NOTE.E6, delay: 0, duration: 0.1, gain: 0.28 },
+      { freq: NOTE.G6, delay: 0.06, duration: 0.16, gain: 0.32 },
+    ],
+  },
 };
 
 function scheduleTone(ctx: AudioContext, dest: AudioNode, note: ToneNote, now: number): void {
@@ -167,12 +212,21 @@ function scheduleNoise(ctx: AudioContext, dest: AudioNode, note: NoiseNote, now:
 }
 
 /** Returns true if a recipe existed and was scheduled, false if the key is unrecognized. */
-export function playSynthSfx(ctx: AudioContext, dest: AudioNode, key: string, volumeScale: number): boolean {
+export function playSynthSfx(
+  ctx: AudioContext,
+  dest: AudioNode,
+  key: string,
+  volumeScale: number,
+  pitchMultiplier: number = 1,
+): boolean {
   const recipe = RECIPES[key];
   if (!recipe) return false;
 
+  const pitch = Math.max(0.5, Math.min(2, pitchMultiplier));
   const now = ctx.currentTime;
-  recipe.tones?.forEach((n) => scheduleTone(ctx, dest, { ...n, gain: n.gain * volumeScale }, now));
+  recipe.tones?.forEach((n) =>
+    scheduleTone(ctx, dest, { ...n, freq: n.freq * pitch, gain: n.gain * volumeScale }, now),
+  );
   recipe.noises?.forEach((n) => scheduleNoise(ctx, dest, { ...n, gain: n.gain * volumeScale }, now));
   return true;
 }

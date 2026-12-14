@@ -1,42 +1,88 @@
 import Phaser from "phaser";
 import { BaseScene } from "../BaseScene";
 import { ScoreBadge } from "../../ui/ScoreBadge";
+import { SettingsPanel } from "../../ui/SettingsPanel";
 import { FONT_BODY, FONT_DISPLAY, PALETTE, PALETTE_CSS } from "../../config/theme";
+import {
+  drawCarnivalAwning,
+  drawMidwaySky,
+  drawWoodCounter,
+  spawnConfettiBurst,
+  spawnScorePopup,
+  spawnTapRipple,
+} from "../../ui/CarnivalVisuals";
+
+type TargetKind = "star" | "crown" | "duck" | "balloon";
+type Difficulty = "easy" | "medium" | "hard";
 
 interface TargetItem {
   container: Phaser.GameObjects.Container;
+  visual: Phaser.GameObjects.Container;
+  kind: TargetKind;
   row: number;
-  speed: number;
-  direction: number; // 1 = right, -1 = left
+  baseSpeed: number;
+  direction: number;
   points: number;
   active: boolean;
   baseY: number;
+  phase: number;
 }
 
-const TARGETS_CONFIG = [
-  { row: 0, emoji: "⭐", points: 2, speed: 170, direction: 1 },
-  { row: 1, emoji: "🦆", points: 1, speed: 110, direction: -1 },
-  { row: 2, emoji: "🎈", points: 1, speed: 75, direction: 1 },
+const SPEED_MULTIPLIER: Record<Difficulty, number> = {
+  easy: 0.72,
+  medium: 1.0,
+  hard: 1.42,
+};
+
+const ROW_CONFIG = [
+  { row: 0, baseSpeed: 165, direction: 1 },
+  { row: 1, baseSpeed: 112, direction: -1 },
+  { row: 2, baseSpeed: 82, direction: 1 },
 ];
 
 /**
- * Classic Carnival Duck Gallery / Shooting booth.
- * Moving targets on horizontal wooden shelves travel across the screen.
- * Tapping them triggers a pop sound, spins them down, and awards score.
- * Never penalizes misses to maintain a kid-friendly, cumulative fun experience.
+ * Classic Carnival Duck Gallery booth:
+ * - Top rail: fast starlight targets (⭐ +2, occasional 👑 +3)
+ * - Middle rail: animated parallax water waves with bobbing Rubber Ducks (🦆 +1)
+ * - Bottom rail: wooden track with swaying Balloons on strings (🎈 +1)
+ * Misses are never penalized; consecutive hits build a cheerful streak!
  */
 export class DuckGalleryScene extends BaseScene {
   private layoutObjects: Phaser.GameObjects.GameObject[] = [];
+  private timers: Phaser.Time.TimerEvent[] = [];
   private targets: TargetItem[] = [];
+  private waveBack?: Phaser.GameObjects.Graphics;
+  private waveFront?: Phaser.GameObjects.Graphics;
+  private wavePeriod = 120;
   private scoreBadge?: ScoreBadge;
   private statusText?: Phaser.GameObjects.Text;
+
   private scoreValue = 0;
+  private difficulty: Difficulty = "medium";
+  private settingsOpen = false;
+  private streak = 0;
+  private lastHitTime = 0;
 
   constructor() {
     super("DuckGalleryScene");
   }
 
   protected onCreate(): void {
+    this.settingsOpen = false;
+    this.streak = 0;
+    this.lastHitTime = 0;
+
+    this.createSettingsChrome(() => this.openSettings());
+
+    this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
+      if (this.settingsOpen || this.isChromeTap(pointer)) return;
+      spawnTapRipple(this, pointer.x, pointer.y, PALETTE.yellow, 36, 30);
+    });
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.clearLayout();
+    });
+
     this.layoutAll(this.scale.width, this.scale.height);
   }
 
@@ -50,8 +96,12 @@ export class DuckGalleryScene extends BaseScene {
   }
 
   private clearLayout(): void {
+    this.timers.forEach((t) => t.remove(false));
+    this.timers = [];
     this.targets.forEach((t) => t.container.destroy());
     this.targets = [];
+    this.waveBack = undefined;
+    this.waveFront = undefined;
     this.layoutObjects.forEach((o) => o.destroy());
     this.layoutObjects = [];
   }
@@ -63,97 +113,98 @@ export class DuckGalleryScene extends BaseScene {
     this.clearLayout();
     this.cameras.main.setBackgroundColor(PALETTE_CSS.skyDeep);
 
-    // Background sky and grass/booth base
-    const bg = this.add.graphics();
-    bg.fillStyle(PALETTE.skyDeep, 1);
-    bg.fillRect(0, 0, width, height * 0.76);
-    bg.fillStyle(PALETTE.orange, 1);
-    bg.fillRect(0, height * 0.76, width, height * 0.24);
-    this.track(bg);
+    const header = this.getHeaderMetrics(width, height);
+    const counterY = height * 0.82;
 
-    const topAreaHeight = Math.max(110, height * 0.18);
+    drawMidwaySky(this, width, height, counterY, (o) => this.track(o), this.timers);
+    drawCarnivalAwning(this, width, header.isNarrow ? 48 : 56, (o) => this.track(o), this.timers, 35);
+    drawWoodCounter(this, width, counterY, height - counterY, (o) => this.track(o), 20);
 
-    // Title text
+    // Title & instructions
     this.track(
       this.add
-        .text(width / 2, topAreaHeight * 0.45, "🦆 Duck Gallery 🎯", {
+        .text(width / 2, header.titleY, "🦆 Duck Gallery 🎯", {
           fontFamily: FONT_DISPLAY,
-          fontSize: `${Phaser.Math.Clamp(width * 0.036, 20, 32)}px`,
+          fontSize: `${Phaser.Math.Clamp(width * 0.038, 20, 32)}px`,
           color: "#ffffff",
           fontStyle: "700",
+          stroke: "#1a0e2e",
+          strokeThickness: 6,
         })
-        .setOrigin(0.5),
+        .setPadding(10)
+        .setOrigin(0.5)
+        .setDepth(50),
     );
 
-    // Instructions
-    this.track(
+    this.statusText = this.track(
       this.add
-        .text(width / 2, topAreaHeight * 0.85, "Tap the moving targets to knock them down!", {
+        .text(width / 2, header.subtitleY, "Tap the moving targets to knock them down!", {
           fontFamily: FONT_BODY,
-          fontSize: "18px",
-          color: "#ffffff",
+          fontSize: `${Phaser.Math.Clamp(width * 0.028, 15, 20)}px`,
+          color: "#fff8e7",
           align: "center",
+          stroke: "#1a0e2e",
+          strokeThickness: 4,
         })
-        .setOrigin(0.5),
+        .setOrigin(0.5)
+        .setDepth(50),
     );
 
-    // Score Badge
-    this.scoreBadge = this.track(new ScoreBadge(this, width - 190, topAreaHeight * 0.45, this.scoreValue));
+    this.scoreBadge = this.track(new ScoreBadge(this, header.badgeX, header.badgeY, this.scoreValue));
 
-    // Calculate Row heights dynamically
-    const galleryHeight = height - topAreaHeight - (height * 0.24);
+    // Three themed gallery rows between header and counter
+    const galleryTop = header.topAreaHeight + 12;
+    const galleryHeight = Math.max(220, counterY - galleryTop - 16);
     const rowSpacing = galleryHeight / 3;
-
     const rowYPositions = [
-      topAreaHeight + rowSpacing * 0.4,
-      topAreaHeight + rowSpacing * 1.4,
-      topAreaHeight + rowSpacing * 2.4,
+      galleryTop + rowSpacing * 0.44,
+      galleryTop + rowSpacing * 1.44,
+      galleryTop + rowSpacing * 2.42,
     ];
 
-    // Draw the wooden shelves/racks
-    const shelves = this.add.graphics();
-    shelves.fillStyle(0x8b5a2b, 1); // Wooden shelf color
-    rowYPositions.forEach((y) => {
-      // Draw horizontal shelf bar
-      shelves.fillRect(0, y + 26, width, 14);
-      // Draw shadow under the shelf
-      shelves.fillStyle(0x5c3a21, 0.4);
-      shelves.fillRect(0, y + 40, width, 6);
-      shelves.fillStyle(0x8b5a2b, 1);
-    });
+    // Row 0: Starlight rail
+    const topRail = this.track(this.add.graphics().setDepth(4));
+    topRail.fillStyle(PALETTE.purpleDark, 0.9);
+    topRail.fillRect(0, rowYPositions[0] + 24, width, 12);
+    topRail.fillStyle(PALETTE.gold, 0.7);
+    topRail.fillRect(0, rowYPositions[0] + 24, width, 3);
 
-    // Draw shelf supports/brackets
-    shelves.fillStyle(0x5c3a21, 1);
-    const bracketCount = Math.max(3, Math.floor(width / 220));
-    const bracketSpacing = width / (bracketCount + 1);
-    for (let i = 1; i <= bracketCount; i++) {
-      const bx = i * bracketSpacing;
-      rowYPositions.forEach((y) => {
-        shelves.fillRect(bx - 6, y + 40, 12, 18);
-      });
-    }
-    this.track(shelves);
+    // Row 2: Wooden lower track
+    const bottomRail = this.track(this.add.graphics().setDepth(4));
+    bottomRail.fillStyle(PALETTE.woodDark, 1);
+    bottomRail.fillRect(0, rowYPositions[2] + 34, width, 8);
+    bottomRail.fillStyle(PALETTE.wood, 1);
+    bottomRail.fillRect(0, rowYPositions[2] + 24, width, 12);
+    bottomRail.fillStyle(PALETTE.woodLight, 0.65);
+    bottomRail.fillRect(0, rowYPositions[2] + 24, width, 3);
 
-    // Setup targets
-    const targetSize = Phaser.Math.Clamp(width * 0.08, 52, 76);
-    const targetsPerRow = Math.max(2, Math.floor(width / 260));
+    // Row 1: Two animated scalloped water wave layers
+    this.wavePeriod = 96;
+    this.waveBack = this.track(this.drawWaveStrip(width, rowYPositions[1] + 18, 0x0087a8, 0.85, 8));
+    this.waveFront = this.track(this.drawWaveStrip(width, rowYPositions[1] + 28, PALETTE.blue, 0.95, 16));
 
-    TARGETS_CONFIG.forEach((config) => {
-      const baseY = rowYPositions[config.row];
+    // Targets per row
+    const targetSize = Phaser.Math.Clamp(Math.min(width * 0.085, rowSpacing * 0.64), 48, 76);
+    const targetsPerRow = Math.max(3, Math.floor(width / 230));
 
+    ROW_CONFIG.forEach((cfg) => {
+      const baseY = rowYPositions[cfg.row];
       for (let i = 0; i < targetsPerRow; i++) {
-        // Space targets evenly across the shelf initially
-        const startX = (width / targetsPerRow) * (i + 0.5) + Phaser.Math.Between(-30, 30);
-        const container = this.createTargetContainer(startX, baseY, targetSize, config.emoji);
+        const startX = (width / targetsPerRow) * (i + 0.5) + Phaser.Math.Between(-24, 24);
+        const kind = this.pickTargetKind(cfg.row, i);
+        const { container, visual } = this.createTarget(startX, baseY, targetSize, kind);
 
         const target: TargetItem = {
           container,
-          row: config.row,
-          speed: config.speed + Phaser.Math.Between(-15, 15),
-          direction: config.direction,
-          points: config.points,
+          visual,
+          kind,
+          row: cfg.row,
+          baseSpeed: cfg.baseSpeed + Phaser.Math.Between(-10, 10),
+          direction: cfg.direction,
+          points: this.pointsForKind(kind),
           active: true,
           baseY,
+          phase: i * 1.4,
         };
 
         container.on("pointerdown", () => this.popTarget(target));
@@ -162,110 +213,190 @@ export class DuckGalleryScene extends BaseScene {
     });
   }
 
-  private createTargetContainer(x: number, y: number, size: number, emoji: string): Phaser.GameObjects.Container {
+  private drawWaveStrip(
+    width: number,
+    y: number,
+    color: number,
+    alpha: number,
+    depth: number,
+  ): Phaser.GameObjects.Graphics {
+    const g = this.add.graphics().setDepth(depth);
+    const period = this.wavePeriod;
+    const radius = period / 2;
+    const count = Math.ceil((width + period * 2) / period) + 1;
+
+    g.fillStyle(color, alpha);
+    g.fillRect(-period, y + radius * 0.3, (count + 1) * period, 34);
+    for (let i = -1; i < count; i++) {
+      g.fillCircle(i * period + radius, y + radius * 0.35, radius * 0.62);
+    }
+    g.lineStyle(3, 0xa8ecff, 0.45);
+    for (let i = -1; i < count; i++) {
+      g.strokeCircle(i * period + radius, y + radius * 0.35, radius * 0.62);
+    }
+    return g;
+  }
+
+  private pickTargetKind(row: number, idx: number): TargetKind {
+    if (row === 0) return idx === 0 ? "crown" : "star";
+    if (row === 1) return "duck";
+    return "balloon";
+  }
+
+  private pointsForKind(kind: TargetKind): number {
+    if (kind === "crown") return 3;
+    if (kind === "star") return 2;
+    return 1;
+  }
+
+  private emojiForKind(kind: TargetKind): string {
+    switch (kind) {
+      case "crown":
+        return "👑";
+      case "star":
+        return "⭐";
+      case "duck":
+        return "🦆";
+      case "balloon":
+        return "🎈";
+    }
+  }
+
+  private createTarget(
+    x: number,
+    y: number,
+    size: number,
+    kind: TargetKind,
+  ): { container: Phaser.GameObjects.Container; visual: Phaser.GameObjects.Container } {
     const container = this.add.container(x, y);
-    container.setDepth(5);
+    container.setDepth(kind === "duck" ? 12 : 10);
 
-    // Procedural target background plate (concentric circles)
+    const visual = this.add.container(0, 0);
+    container.add(visual);
+
     const plate = this.add.graphics();
-    // Shadow
-    plate.fillStyle(0x000000, 0.22);
-    plate.fillCircle(0, 4, size * 0.5);
-    // Outer white rim
-    plate.fillStyle(PALETTE.cream, 1);
-    plate.fillCircle(0, 0, size * 0.5);
-    plate.lineStyle(4, PALETTE.yellow, 1);
-    plate.strokeCircle(0, 0, size * 0.5);
-    // Middle ring
-    plate.lineStyle(3, PALETTE.red, 0.4);
-    plate.strokeCircle(0, 0, size * 0.34);
-    // Inner bullseye dot
-    plate.fillStyle(PALETTE.red, 0.15);
-    plate.fillCircle(0, 0, size * 0.18);
-    container.add(plate);
+    if (kind === "balloon") {
+      // Balloon string down to lower rail
+      plate.lineStyle(3, PALETTE.cream, 0.85);
+      plate.lineBetween(0, size * 0.25, 0, size * 0.56);
+    } else if (kind === "crown" || kind === "star") {
+      // Starlight target disc
+      plate.fillStyle(0x000000, 0.22);
+      plate.fillCircle(0, 4, size * 0.48);
+      plate.fillStyle(kind === "crown" ? PALETTE.gold : PALETTE.cream, 1);
+      plate.fillCircle(0, 0, size * 0.48);
+      plate.lineStyle(4, kind === "crown" ? PALETTE.orange : PALETTE.yellow, 1);
+      plate.strokeCircle(0, 0, size * 0.48);
+      plate.lineStyle(2.5, PALETTE.red, 0.45);
+      plate.strokeCircle(0, 0, size * 0.31);
+    } else {
+      // Soft wooden target stand behind rubber duck
+      plate.fillStyle(PALETTE.cream, 0.92);
+      plate.fillCircle(0, 2, size * 0.42);
+      plate.lineStyle(3, PALETTE.yellow, 0.95);
+      plate.strokeCircle(0, 2, size * 0.42);
+    }
+    visual.add(plate);
 
-    // Emoji text
+    const emojiSize = kind === "balloon" ? size * 0.72 : size * 0.56;
     const textLabel = this.add
-      .text(0, 0, emoji, {
-        fontSize: `${size * 0.54}px`,
+      .text(0, kind === "balloon" ? -4 : 0, this.emojiForKind(kind), {
+        fontSize: `${emojiSize}px`,
       })
       .setOrigin(0.5)
       .setPadding(12);
-    container.add(textLabel);
+    visual.add(textLabel);
 
-    container.setSize(size, size);
+    const hitSize = Math.max(size * 1.15, 64);
+    container.setSize(hitSize, hitSize);
     container.setInteractive({ useHandCursor: true });
 
-    return container;
+    return { container, visual };
   }
 
   private popTarget(target: TargetItem): void {
-    if (!target.active) return;
+    if (!target.active || this.settingsOpen) return;
     target.active = false;
     if (target.container.input) target.container.input.enabled = false;
 
-    // Play synthesized cork gun pop SFX
-    this.audio.playSfx("duck-pop");
+    const now = this.time.now;
+    if (now - this.lastHitTime <= 2400) {
+      this.streak += 1;
+    } else {
+      this.streak = 1;
+    }
+    this.lastHitTime = now;
 
-    // Award points
-    this.scoreValue += target.points;
-    this.scoreBadge?.addScore(target.points);
+    const pitch = 1 + Math.min(0.35, (this.streak - 1) * 0.05);
+    if (target.kind === "crown" || target.kind === "star") {
+      this.audio.playSfx("star-pop", undefined, pitch);
+    } else if (target.kind === "balloon") {
+      this.audio.playSfx("balloon-pop", undefined, pitch);
+    } else {
+      this.audio.playSfx("duck-pop", undefined, pitch);
+    }
 
-    // Spawn visual sparks
-    this.celebrate(target.container.x, target.container.y);
+    const bonus = this.streak >= 3 && this.streak % 3 === 0 ? 1 : 0;
+    const earned = target.points + bonus;
+    this.scoreValue += earned;
+    this.scoreBadge?.addScore(earned);
 
-    // Drop and spin animation
+    const popColor = target.kind === "crown" || target.kind === "star" ? "#ffd60a" : "#ffffff";
+    spawnConfettiBurst(this, target.container.x, target.container.y, earned >= 2 ? 14 : 9, 75, 45);
+    spawnScorePopup(
+      this,
+      target.container.x,
+      target.container.y - 16,
+      bonus > 0 ? `+${earned} STREAK!` : `+${earned}`,
+      popColor,
+      earned >= 2 ? 30 : 25,
+      55,
+    );
+
+    if (this.streak >= 3) {
+      this.statusText?.setText(`🔥 ${this.streak} in a row! Great aim!`);
+      if (bonus > 0) this.audio.playSfx("streak-chime");
+    } else {
+      this.statusText?.setText("Nice shot! Keep tapping!");
+    }
+
+    // Knock-down flip & fall animation
     this.tweens.add({
       targets: target.container,
-      y: target.container.y + 130,
-      angle: target.direction * 360,
+      y: target.container.y + 90,
+      angle: target.direction * 320,
       alpha: 0,
-      scale: 0.2,
-      duration: 480,
+      scale: 0.25,
+      duration: 420,
       ease: "Cubic.easeIn",
       onComplete: () => {
-        // Recycle target after a delay
-        this.time.delayedCall(1400, () => {
+        const respawnTimer = this.time.delayedCall(1200, () => {
           this.resetTarget(target);
         });
+        this.timers.push(respawnTimer);
       },
     });
   }
 
-  private celebrate(x: number, y: number): void {
-    const particles = ["✨", "⭐", "💥"];
-    for (let i = 0; i < 6; i++) {
-      const p = Phaser.Utils.Array.GetRandom(particles);
-      const spark = this.add
-        .text(x + Phaser.Math.Between(-24, 24), y + Phaser.Math.Between(-10, 10), p, {
-          fontSize: `${Phaser.Math.Between(18, 28)}px`,
-        })
-        .setOrigin(0.5)
-        .setPadding(10);
-
-      this.tweens.add({
-        targets: spark,
-        x: spark.x + Phaser.Math.Between(-40, 40),
-        y: spark.y - Phaser.Math.Between(40, 80),
-        alpha: 0,
-        scale: 0.3,
-        duration: 650 + Phaser.Math.Between(-100, 100),
-        ease: "Quad.easeOut",
-        onComplete: () => spark.destroy(),
-      });
-    }
-  }
-
   private resetTarget(target: TargetItem): void {
+    if (!target.container.scene) return;
     const width = this.scale.width;
-    const padding = 80;
+    const padding = 76;
 
-    // Reset properties
+    // Refresh top-row targets occasionally to rotate crowns
+    if (target.row === 0) {
+      const isCrown = Phaser.Math.Between(1, 4) === 1;
+      const nextKind: TargetKind = isCrown ? "crown" : "star";
+      target.kind = nextKind;
+      target.points = this.pointsForKind(nextKind);
+      const label = target.visual.list[1] as Phaser.GameObjects.Text | undefined;
+      label?.setText(this.emojiForKind(nextKind));
+    }
+
     target.container.setAlpha(1);
     target.container.setScale(1);
     target.container.setAngle(0);
 
-    // Place on the edge opposite to direction
     const spawnX = target.direction === 1 ? -padding : width + padding;
     target.container.setPosition(spawnX, target.baseY);
 
@@ -273,18 +404,70 @@ export class DuckGalleryScene extends BaseScene {
     if (target.container.input) target.container.input.enabled = true;
   }
 
-  update(_time: number, delta: number): void {
-    const width = this.scale.width;
-    const padding = 90;
-    const dt = delta / 1000;
+  private openSettings(): void {
+    if (this.settingsOpen) return;
+    this.settingsOpen = true;
+    let tempDiff: Difficulty = this.difficulty;
 
+    new SettingsPanel(this, {
+      title: "🦆 Gallery Settings 🎯",
+      audio: this.audio,
+      rows: [
+        {
+          label: "Target Speed",
+          value: tempDiff,
+          options: [
+            { label: "Easy (Slow)", value: "easy" },
+            { label: "Medium", value: "medium" },
+            { label: "Hard (Fast!)", value: "hard" },
+          ],
+          onChange: (val: Difficulty) => {
+            tempDiff = val;
+          },
+        },
+      ],
+      onSave: () => {
+        this.difficulty = tempDiff;
+        this.settingsOpen = false;
+        this.layoutAll(this.scale.width, this.scale.height);
+      },
+      onClose: () => {
+        this.settingsOpen = false;
+      },
+    });
+  }
+
+  update(time: number, delta: number): void {
+    const dt = delta / 1000;
+    const width = this.scale.width;
+    const padding = 84;
+    const mult = SPEED_MULTIPLIER[this.difficulty];
+
+    // Parallax water wave drift
+    if (this.waveBack) {
+      this.waveBack.x = -((time * 0.025) % this.wavePeriod);
+    }
+    if (this.waveFront) {
+      this.waveFront.x = ((time * 0.04) % this.wavePeriod) - this.wavePeriod;
+    }
+
+    const tSec = time / 1000;
     this.targets.forEach((target) => {
       if (!target.active) return;
 
-      // Move target
-      target.container.x += target.speed * target.direction * dt;
+      target.container.x += target.baseSpeed * mult * target.direction * dt;
 
-      // Wrap around when exiting screen
+      // Gentle bobbing & swaying per target type
+      if (target.kind === "duck") {
+        target.visual.y = Math.sin(tSec * 4 + target.phase) * 5;
+        target.visual.angle = Math.sin(tSec * 2.8 + target.phase) * 5;
+      } else if (target.kind === "balloon") {
+        target.visual.y = Math.sin(tSec * 2.5 + target.phase) * 6;
+        target.visual.angle = Math.sin(tSec * 2.1 + target.phase) * 7;
+      } else {
+        target.visual.y = Math.sin(tSec * 3.5 + target.phase) * 3;
+      }
+
       if (target.direction === 1 && target.container.x > width + padding) {
         target.container.x = -padding;
       } else if (target.direction === -1 && target.container.x < -padding) {
