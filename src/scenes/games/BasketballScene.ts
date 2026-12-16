@@ -32,6 +32,8 @@ export class BasketballScene extends BaseScene {
   private hoopContainer?: Phaser.GameObjects.Container;
   private netGraphics?: Phaser.GameObjects.Graphics;
   private hoopTween?: Phaser.Tweens.Tween;
+  private aimTween?: Phaser.Tweens.Tween;
+  private lastFallY?: number;
 
   private obstacles: Phaser.GameObjects.Container[] = [];
   private obstacleTweens: Phaser.Tweens.Tween[] = [];
@@ -83,6 +85,8 @@ export class BasketballScene extends BaseScene {
     this.timers = [];
     this.hoopTween?.stop();
     this.hoopTween = undefined;
+    this.aimTween?.stop();
+    this.aimTween = undefined;
     this.obstacleTweens.forEach((t) => t.stop());
     this.obstacleTweens = [];
     this.obstacles.forEach((o) => o.destroy());
@@ -328,14 +332,32 @@ export class BasketballScene extends BaseScene {
     const duration = 800;
     const peakY = Math.max(70, this.hoopPos.y - 78);
 
-    // Horizontal flight & spin
+    // Spin and shrink over the whole flight
     this.tweens.add({
       targets: this.ball,
-      x: pointer.x,
       angle: pointer.x >= this.ballStart.x ? 300 : -300,
       scale: 0.76,
       duration,
       ease: "Linear",
+    });
+
+    // Sideways: the ball reaches the tapped spot by the time it drops to the rim
+    // (about 530 ms in). A tap on or near the hoop counts as aiming at it, so the
+    // ball follows the moving hoop; how near depends on the difficulty.
+    const startX = this.ball.x;
+    const assist = this.difficulty === "easy" ? 2.4 : this.difficulty === "hard" ? 1.1 : 1.8;
+    const homing = Math.abs(pointer.x - this.hoopContainer.x) <= this.rimRadius * assist;
+    this.aimTween?.stop();
+    this.aimTween = this.tweens.addCounter({
+      from: 0,
+      to: 1,
+      duration: 560,
+      ease: "Cubic.easeOut",
+      onUpdate: (tween) => {
+        if (!this.inFlight || this.scored || !this.ball) return;
+        const targetX = homing && this.hoopContainer ? this.hoopContainer.x : pointer.x;
+        this.ball.x = startX + (targetX - startX) * tween.getValue()!;
+      },
     });
 
     // Vertical parabolic arc: rise then fall
@@ -564,11 +586,17 @@ export class BasketballScene extends BaseScene {
     }
 
     // 2. Check score ONLY while ball is falling downward through the rim!
+    // The ball can drop 20+ px a frame here, so a slow frame could jump the whole
+    // band: also count it when the band lies between last frame's y and this one.
+    const prevY = this.isFalling ? (this.lastFallY ?? this.ball.y) : this.ball.y;
+    this.lastFallY = this.isFalling ? this.ball.y : undefined;
+    const bandTop = this.hoopPos.y - 12;
+    const bandBottom = this.hoopPos.y + 22;
     if (
       this.isFalling &&
       !this.scored &&
-      this.ball.y >= this.hoopPos.y - 12 &&
-      this.ball.y <= this.hoopPos.y + 22
+      this.ball.y >= bandTop &&
+      prevY <= bandBottom
     ) {
       const diffX = Math.abs(this.ball.x - this.hoopContainer.x);
       const hitTolerance = this.rimRadius * 0.72;
