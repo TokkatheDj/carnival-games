@@ -125,3 +125,13 @@ Deploy: run `npm run build` first, then `netlify deploy --prod --dir=dist` — d
 - STILL OWED: predeploy_check.js exists only on the Surface (not on the desktop, Drive or git),
   so its SAME AS LIVE verdict has not been run. The DO NOT DEPLOY line above stands until it has.
 - RESOLVED 18 Nov 2026, 17:35: dist/ replaced with the 17 Oct live build; predeploy_check says SAME AS LIVE. Safe to deploy from this folder again.
+
+### 2026-12-17 — Guess the Number: Big kids challenge
+- Settings has a new first row, Challenge: Classic / 🧠 Big kids. Big kids = 1 to 100 in 7 guesses,
+  cross-out helper off, and the range is not shown: after each guess the oracle says only higher or
+  lower and asks "Which guess cuts what's left in half?" (never a number). Halving always wins in 7.
+  A win is +5 stars. Reason: the Arcade's nightly gate requires a big-kid level in every kids game.
+- Checked: tsc clean; a clean build of the previous commit matched the live Arcade bundle byte for byte;
+  the new bundle was swapped into the Arcade file with its header kept. Play-test: halving won 200/200
+  rounds in at most 7 guesses, hints name no number, the classic hint still shows the range, the
+  settings panel fits 360 px.
