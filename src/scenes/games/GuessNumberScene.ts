@@ -41,6 +41,8 @@ export class GuessNumberScene extends BaseScene {
   private guessed: Map<number, "low" | "high"> = new Map();
   private eliminated: Set<number> = new Set();
   private eliminateMode = false;
+  /** Big kids challenge (17 Dec 2026): 1-100 in 7 guesses, no helper, no range shown - halving always wins */
+  private bigKids = false;
   private scoreValue = 0;
   private settingsOpen = false;
   private roundDone = false;
@@ -74,6 +76,11 @@ export class GuessNumberScene extends BaseScene {
 
   private startRound(): void {
     this.roundDone = false;
+    if (this.bigKids) {
+      this.maxNumber = 100;
+      this.maxAttempts = 7;
+      this.eliminateMode = false;
+    }
     this.secret = Phaser.Math.Between(this.minNumber, this.maxNumber);
     this.attemptsLeft = this.maxAttempts;
     this.lowBound = this.minNumber;
@@ -240,6 +247,11 @@ export class GuessNumberScene extends BaseScene {
   }
 
   private currentHintMessage(lastGuess?: number): string {
+    if (this.bigKids) {
+      // Big kids keep track of the range themselves; the nudge is about how to choose, never what to choose
+      if (lastGuess === undefined) return "🧠 Big kids: a number from 1 to 100, only 7 guesses. Keep track in your head!";
+      return `${lastGuess < this.secret ? "Go Higher! ⬆️" : "Go Lower! ⬇️"}  Which guess cuts what's left in half?`;
+    }
     if (lastGuess === undefined) {
       return `Pick a secret number (${this.lowBound} – ${this.highBound})!`;
     }
@@ -368,8 +380,9 @@ export class GuessNumberScene extends BaseScene {
 
     if (n === this.secret) {
       this.roundDone = true;
-      this.scoreValue += 2;
-      this.scoreBadge?.addScore(2);
+      const prize = this.bigKids ? 5 : 2;
+      this.scoreValue += prize;
+      this.scoreBadge?.addScore(prize);
       this.audio.playSfx("win-chime");
       this.pulseCrystal(PALETTE.yellow);
 
@@ -383,13 +396,15 @@ export class GuessNumberScene extends BaseScene {
         bg.fillRoundedRect(-size / 2, -size / 2, size, size, r);
         label.setColor("#ffffff");
         spawnConfettiBurst(this, ref.container.x, ref.container.y, 18, 95, 50);
-        spawnScorePopup(this, ref.container.x, ref.container.y - 20, "FOUND! +2 ⭐", PALETTE_CSS.yellow, 28, 55);
+        spawnScorePopup(this, ref.container.x, ref.container.y - 20, `FOUND! +${prize} ⭐`, PALETTE_CSS.yellow, 28, 55);
       }
 
       new ModalDialog(this, {
         emoji: "🎉",
         title: "You found it!",
-        message: `The secret number was ${n}! +2 stars for great guessing!`,
+        message: this.bigKids
+          ? `The secret number was ${n}! You found it in ${this.maxAttempts - this.attemptsLeft + 1} of 7 guesses. +5 stars, Big Kid Oracle!`
+          : `The secret number was ${n}! +2 stars for great guessing!`,
         buttons: [
           { label: "Play Again", color: PALETTE.green, shadowColor: PALETTE.greenDark, onClick: () => this.startRound() },
           { label: "Home", color: PALETTE.blue, shadowColor: PALETTE.blueDark, onClick: () => this.goHome() },
@@ -463,11 +478,23 @@ export class GuessNumberScene extends BaseScene {
     let tempMax = this.maxNumber;
     let tempAttempts = this.maxAttempts;
     let tempEliminate = this.eliminateMode;
+    let tempBig = this.bigKids;
 
     new SettingsPanel(this, {
       title: "🔮 Oracle Settings 🔮",
       audio: this.audio,
       rows: [
+        {
+          label: "Challenge",
+          value: tempBig,
+          options: [
+            { label: "Classic", value: false },
+            { label: "🧠 Big kids", value: true },
+          ],
+          onChange: (v: boolean) => {
+            tempBig = v;
+          },
+        },
         {
           label: "Number Range",
           value: tempMax,
@@ -511,6 +538,7 @@ export class GuessNumberScene extends BaseScene {
         this.maxNumber = tempMax;
         this.maxAttempts = tempAttempts;
         this.eliminateMode = tempEliminate;
+        this.bigKids = tempBig;
         this.settingsOpen = false;
         this.startRound();
       },
