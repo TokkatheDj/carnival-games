@@ -29,6 +29,12 @@ export abstract class BaseScene extends Phaser.Scene {
     this.audio = new AudioManager(this);
     this.createChrome();
     this.onCreate();
+    // 25 Dec 2026: the second tap of a double-tap on a menu card landed in the game (it made a guess in
+    // Guess the Number), so taps start counting a moment after the scene opens.
+    this.input.enabled = false;
+    this.time.delayedCall(400, () => {
+      this.input.enabled = true;
+    });
     this.layoutChrome(this.scale.width, this.scale.height);
 
     const resizeHandler = (gameSize: Phaser.Structs.Size) => {
