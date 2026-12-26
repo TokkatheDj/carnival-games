@@ -30,6 +30,11 @@ export class HubScene extends Phaser.Scene {
   create(): void {
     this.audio = new AudioManager(this);
     this.pick = -1;
+    // 25 Dec 2026: same 0.4 s pause as the games, so a double-tap on Home does not open another game
+    this.input.enabled = false;
+    this.time.delayedCall(400, () => {
+      this.input.enabled = true;
+    });
     this.buildLayout(this.scale.width, this.scale.height);
     this.scale.on("resize", this.resizeHandler);
     // Arrow keys (the D-pad) move a yellow ring between the cards; Enter or Space (A / Start)

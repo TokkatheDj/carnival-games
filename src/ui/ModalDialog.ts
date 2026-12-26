@@ -25,6 +25,7 @@ export interface ModalDialogOptions {
  */
 export class ModalDialog extends Phaser.GameObjects.Container {
   private closed = false;
+  private openedAt = performance.now();
   private actionButtons: Button[] = [];
 
   constructor(scene: Phaser.Scene, opts: ModalDialogOptions) {
@@ -123,7 +124,8 @@ export class ModalDialog extends Phaser.GameObjects.Container {
         minSize: 64,
         fontSize: Math.min(24, Math.max(18, btnW * 0.14)),
         onClick: () => {
-          if (this.closed) return;
+          // 25 Dec 2026: the last tap of the round must not press a button on the box that just opened
+          if (this.closed || performance.now() - this.openedAt < 500) return;
           this.close();
           b.onClick();
         },
@@ -149,6 +151,12 @@ export class ModalDialog extends Phaser.GameObjects.Container {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    // ...and a double-tap on Play Again must not count as a move in the new round
+    const scene = this.scene;
+    scene.input.enabled = false;
+    scene.time.delayedCall(400, () => {
+      scene.input.enabled = true;
+    });
     this.actionButtons.forEach((b) => b.setEnabled(false));
     this.scene.tweens.add({
       targets: this,
