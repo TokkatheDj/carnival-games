@@ -45,6 +45,7 @@ export class BasketballScene extends BaseScene {
   private difficulty: Difficulty = "medium";
   private settingsOpen = false;
   private inFlight = false;
+  private bouncing = false;
   private isFalling = false;
   private scored = false;
   private streak = 0;
@@ -96,6 +97,7 @@ export class BasketballScene extends BaseScene {
     this.hoopContainer = undefined;
     this.netGraphics = undefined;
 
+    if (this.ball) this.tweens.killTweensOf(this.ball); // a shot cut off by turning the screen must not end the next one
     this.layoutObjects.forEach((o) => o.destroy());
     this.layoutObjects = [];
     this.ball = undefined;
@@ -108,6 +110,7 @@ export class BasketballScene extends BaseScene {
 
     this.clearLayout();
     this.inFlight = false;
+    this.bouncing = false;
     this.isFalling = false;
     this.scored = false;
     this.cameras.main.setBackgroundColor(PALETTE_CSS.skyDeep);
@@ -319,7 +322,7 @@ export class BasketballScene extends BaseScene {
 
   private shootBall(pointer: Phaser.Input.Pointer): void {
     if (this.settingsOpen || this.isChromeTap(pointer)) return;
-    if (this.inFlight || !this.ball || !this.hoopContainer) return;
+    if (this.inFlight || this.bouncing || !this.ball || !this.hoopContainer) return;
 
     this.inFlight = true;
     this.isFalling = false;
@@ -387,8 +390,10 @@ export class BasketballScene extends BaseScene {
   private handleBlock(blocker: Phaser.GameObjects.Container): void {
     if (!this.ball) return;
     this.inFlight = false;
+    this.bouncing = true; // no new shot until the blocked ball is back
     this.isFalling = false;
     this.streak = 0;
+    this.aimTween?.stop();
     this.tweens.killTweensOf(this.ball);
     this.audio.playSfx("soft-bounce");
 
@@ -525,6 +530,7 @@ export class BasketballScene extends BaseScene {
     this.ball.setScale(1);
     this.ball.setAngle(0);
     this.inFlight = false;
+    this.bouncing = false;
     this.isFalling = false;
     this.scored = false;
     this.statusText?.setText("Tap anywhere to shoot toward that spot!");

@@ -84,6 +84,8 @@ export class RingTossScene extends BaseScene {
     this.activePegHalo = undefined;
     this.activePegIndicator?.destroy();
     this.activePegIndicator = undefined;
+    // Turning the screen cancels a toss in the air: it must not score or reset the next one
+    this.tweens.killTweensOf([this.ring, this.ringShadow].filter(Boolean));
     this.layoutObjects.forEach((o) => o.destroy());
     this.layoutObjects = [];
     this.ring = undefined;
