@@ -185,6 +185,12 @@ export class SettingsPanel extends Phaser.GameObjects.Container {
   private close(saved: boolean): void {
     if (this.closed) return;
     this.closed = true;
+    // 25 Dec 2026: a double-tap on Save or X must not play a move in the game behind the panel
+    const scene = this.scene;
+    scene.input.enabled = false;
+    scene.time.delayedCall(450, () => {
+      scene.input.enabled = true;
+    });
     this.scene.tweens.add({
       targets: this,
       scale: 0.85,
