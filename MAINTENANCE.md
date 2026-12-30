@@ -32,7 +32,7 @@ Deploy: run `npm run build` first, then `netlify deploy --prod --dir=dist` — d
 - Discovered this app is not listed in the top-level project SITE MAP and had no
   MAINTENANCE.md; created this file.
 - Found the cached `.netlify/netlify.toml` recorded `publish =
-  "C:\Users\Lance\Projects\carnival-games\dist"` — a path that does not exist on the
+  "C:\Users\<you>\Projects\carnival-games\dist"` — a path that does not exist on the
   current G:\ drive (same class of stale-base-path quirk seen elsewhere in the portfolio).
   Repointed the local cache to `G:\My Drive\Netlify Apps\carnival-games\dist`. NOTE: this
   app's toml has `publishOrigin = "ui"` / `commandOrigin = "ui"`, suggesting the real
