@@ -135,3 +135,19 @@ Deploy: run `npm run build` first, then `netlify deploy --prod --dir=dist` — d
   the new bundle was swapped into the Arcade file with its header kept. Play-test: halving won 200/200
   rounds in at most 7 guesses, hints name no number, the classic hint still shows the range, the
   settings panel fits 360 px.
+
+## 2026-12-25 - Breaking bugs from the nightly check
+- Fixed: taps count 0.4 s after a game opens (double-tap on a card made a guess). src copied here from the git repo, which is what Netlify builds.
+- Tested on the old and new versions side by side, here and in the Arcade copy. Backup: `_backups/2026-12-25-breaking-bugs`.
+
+## 2026-12-25 (round 2) - carnival-games
+- Fixed: result boxes ignore taps for 0.5 s; hub and Play Again pause 0.4 s.
+- Backup: `_backups/2026-12-25-round-2`.
+
+## 2026-12-25 (round 3) - carnival-games
+- Fixed: the settings panel pauses taps 0.45 s when it closes.
+- Backup: `_backups/2026-12-25-round-3`.
+
+## 2026-12-25 (round 4) - carnival-games
+- Fixed: Basketball: no new shot while a blocked ball is still bouncing. Basketball and Ring Toss: turning the screen cancels a shot in the air.
+- Backup: `_backups/2026-12-25-round-4`.
